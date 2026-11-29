@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import queue
 import threading
 import tkinter as tk
@@ -35,11 +34,12 @@ class SubOCRApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("SubOCR - Vietnamese subtitle extractor")
-        self.root.geometry("680x390")
+        self.root.geometry("700x440")
         self.messages: queue.Queue[_AppMessage] = queue.Queue()
         self.video_path = tk.StringVar()
         self.output_path = tk.StringVar()
-        self.sample_interval = tk.StringVar(value="0.5")
+        self.frames_to_skip = tk.StringVar(value="1")
+        self.ssim_threshold = tk.StringVar(value="94")
         self.device = tk.StringVar(value="cpu")
         self.all_regions = tk.BooleanVar(value=False)
         self._build_ui()
@@ -58,34 +58,37 @@ class SubOCRApp:
         ttk.Entry(frame, textvariable=self.output_path).grid(row=1, column=1, sticky="ew", padx=8)
         ttk.Button(frame, text="Browse...", command=self._browse_output).grid(row=1, column=2)
 
-        ttk.Label(frame, text="Frame interval (seconds)").grid(row=2, column=0, sticky="w", pady=6)
-        ttk.Entry(frame, textvariable=self.sample_interval, width=12).grid(row=2, column=1, sticky="w", padx=8)
+        ttk.Label(frame, text="Frames to skip").grid(row=2, column=0, sticky="w", pady=6)
+        ttk.Entry(frame, textvariable=self.frames_to_skip, width=12).grid(row=2, column=1, sticky="w", padx=8)
 
-        ttk.Label(frame, text="Device").grid(row=3, column=0, sticky="w", pady=6)
+        ttk.Label(frame, text="SSIM threshold (%)").grid(row=3, column=0, sticky="w", pady=6)
+        ttk.Entry(frame, textvariable=self.ssim_threshold, width=12).grid(row=3, column=1, sticky="w", padx=8)
+
+        ttk.Label(frame, text="Device").grid(row=4, column=0, sticky="w", pady=6)
         ttk.Combobox(
             frame,
             textvariable=self.device,
             values=("cpu", "cuda:0"),
             state="readonly",
             width=10,
-        ).grid(row=3, column=1, sticky="w", padx=8)
+        ).grid(row=4, column=1, sticky="w", padx=8)
         ttk.Checkbutton(
             frame,
             text="Detect text in the full frame",
             variable=self.all_regions,
-        ).grid(row=4, column=1, sticky="w", padx=8, pady=4)
+        ).grid(row=5, column=1, sticky="w", padx=8, pady=4)
 
         self.progress = ttk.Progressbar(frame, mode="determinate", maximum=100)
-        self.progress.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(14, 8))
+        self.progress.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(14, 8))
         self.status = tk.StringVar(value="Ready")
-        ttk.Label(frame, textvariable=self.status).grid(row=6, column=0, columnspan=3, sticky="w")
+        ttk.Label(frame, textvariable=self.status).grid(row=7, column=0, columnspan=3, sticky="w")
         self.start_button = ttk.Button(frame, text="Extract subtitles", command=self._start)
-        self.start_button.grid(row=7, column=0, columnspan=3, pady=16)
+        self.start_button.grid(row=8, column=0, columnspan=3, pady=16)
         ttk.Label(
             frame,
-            text="Uses PaddleOCR for text detection and the VietOCR anime-subtitle checkpoint from Hugging Face.",
+            text="Similar frames are filtered with SSIM before OCR; subtitles are kept for timing.",
             wraplength=620,
-        ).grid(row=8, column=0, columnspan=3, sticky="w")
+        ).grid(row=9, column=0, columnspan=3, sticky="w")
 
     def _browse_video(self) -> None:
         selected = filedialog.askopenfilename(
@@ -108,9 +111,12 @@ class SubOCRApp:
         video = Path(self.video_path.get())
         output = Path(self.output_path.get()) if self.output_path.get() else video.with_suffix(".srt")
         try:
-            interval = float(self.sample_interval.get())
-            if not math.isfinite(interval) or interval <= 0:
-                raise ValueError("Frame interval must be a finite number greater than zero.")
+            frames_to_skip = int(self.frames_to_skip.get())
+            ssim_threshold = int(self.ssim_threshold.get())
+            if frames_to_skip < 0:
+                raise ValueError("Frames to skip must be zero or greater.")
+            if not 0 <= ssim_threshold <= 100:
+                raise ValueError("SSIM threshold must be between 0 and 100.")
             if not video.is_file():
                 raise ValueError("Select an existing video file.")
             if self.device.get() not in ("cpu", "cuda:0"):
@@ -124,7 +130,7 @@ class SubOCRApp:
         self.status.set("Loading models...")
         worker = threading.Thread(
             target=self._run_extraction,
-            args=(video, output, interval, self.device.get(), self.all_regions.get()),
+            args=(video, output, frames_to_skip, ssim_threshold, self.device.get(), self.all_regions.get()),
             daemon=True,
         )
         worker.start()
@@ -133,7 +139,8 @@ class SubOCRApp:
         self,
         video: Path,
         output: Path,
-        interval: float,
+        frames_to_skip: int,
+        ssim_threshold: int,
         device: str,
         all_regions: bool,
     ) -> None:
@@ -141,7 +148,8 @@ class SubOCRApp:
             count = extract_subtitles(
                 video,
                 output,
-                sample_interval=interval,
+                frames_to_skip=frames_to_skip,
+                ssim_threshold=ssim_threshold,
                 device=device,
                 all_regions=all_regions,
                 progress_callback=lambda current, total: self.messages.put(_Progress(current, total)),

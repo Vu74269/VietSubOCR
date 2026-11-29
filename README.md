@@ -59,7 +59,13 @@ python -m subocr.cli --video "D:\Videos\input.mp4" --output "D:\Videos\input.srt
 
 Useful options:
 
-- `--sample-interval 0.5`: seconds between analyzed frames; smaller values
-  improve timing and can increase processing time.
+- `--frames-to-skip 1`: skip this many decoded frames between OCR candidates;
+  `0` processes every frame.
+- `--ssim-threshold 94`: skip OCR when SSIM for consecutive sampled subtitle
+  regions exceeds this percentage. `100` disables SSIM filtering.
 - `--device cpu` or `--device cuda:0`
 - `--all-regions`: detect text in the full frame.
+
+The default settings match VideOCR's `frames_to_skip=1` and
+`ssim_threshold=94`. When a similar frame is skipped, SubOCR reuses the last
+recognized text to preserve subtitle timing.

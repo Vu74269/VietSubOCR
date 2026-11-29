@@ -6,6 +6,26 @@ from pathlib import Path
 from .core import extract_subtitles
 
 
+def _nonnegative_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be an integer") from error
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be zero or greater")
+    return parsed
+
+
+def _percentage(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be an integer from 0 to 100") from error
+    if not 0 <= parsed <= 100:
+        raise argparse.ArgumentTypeError("must be between 0 and 100")
+    return parsed
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Extract hardcoded Vietnamese subtitles using PaddleOCR and VietOCR."
@@ -13,10 +33,20 @@ def main() -> None:
     parser.add_argument("--video", required=True, help="Input video path")
     parser.add_argument("--output", help="Output SRT path (defaults beside the video)")
     parser.add_argument(
-        "--sample-interval",
-        type=float,
-        default=0.5,
-        help="Seconds between analyzed frames (default: 0.5)",
+        "--frames-to-skip",
+        "--frames_to_skip",
+        dest="frames_to_skip",
+        type=_nonnegative_int,
+        default=1,
+        help="Frames to skip between OCR samples (default: 1)",
+    )
+    parser.add_argument(
+        "--ssim-threshold",
+        "--ssim_threshold",
+        dest="ssim_threshold",
+        type=_percentage,
+        default=94,
+        help="Skip OCR when SSIM is above this percentage (default: 94; 100 disables SSIM filtering)",
     )
     parser.add_argument(
         "--device",
@@ -42,7 +72,8 @@ def main() -> None:
     count = extract_subtitles(
         video_path=video,
         output_path=output,
-        sample_interval=args.sample_interval,
+        frames_to_skip=args.frames_to_skip,
+        ssim_threshold=args.ssim_threshold,
         device=args.device,
         all_regions=args.all_regions,
         progress_callback=report_progress,

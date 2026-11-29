@@ -75,6 +75,37 @@ def _format_srt(captions: list[tuple[float, float, str]]) -> str:
     return "\n\n".join(blocks) + ("\n" if blocks else "")
 
 
+def _ssim_region(rgb_image: Any, all_regions: bool) -> Any:
+    height, width = rgb_image.shape[:2]
+    top = 0 if all_regions else int(height * 0.55)
+    left = int(width * 0.35)
+    right = max(left + 1, int(width * 0.65))
+    return rgb_image[top:, left:right]
+
+
+def _frames_are_similar(previous: Any, current: Any, threshold: int) -> bool:
+    if threshold == 100:
+        return False
+
+    from skimage.metrics import structural_similarity
+
+    min_dimension = min(previous.shape[0], previous.shape[1])
+    window_size = min(7, min_dimension)
+    if window_size % 2 == 0:
+        window_size -= 1
+    if window_size < 3:
+        return False
+
+    score = structural_similarity(
+        previous,
+        current,
+        channel_axis=-1,
+        data_range=255,
+        win_size=window_size,
+    )
+    return score > threshold / 100
+
+
 def _ordered_quad(points: Any) -> Any:
     import numpy as np
 
@@ -236,7 +267,8 @@ def _validate_cuda_backends(torch_module: Any, paddle_module: Any) -> None:
 def extract_subtitles(
     video_path: str | Path,
     output_path: str | Path,
-    sample_interval: float = 0.5,
+    frames_to_skip: int = 1,
+    ssim_threshold: int = 94,
     device: str = "cpu",
     all_regions: bool = False,
     progress_callback: Callable[[float, float], None] | None = None,
@@ -248,8 +280,10 @@ def extract_subtitles(
     output_path = Path(output_path)
     if not video_path.is_file():
         raise FileNotFoundError(f"Video file not found: {video_path}")
-    if not math.isfinite(sample_interval) or sample_interval <= 0:
-        raise ValueError("sample_interval must be a finite number greater than zero")
+    if isinstance(frames_to_skip, bool) or not isinstance(frames_to_skip, int) or frames_to_skip < 0:
+        raise ValueError("frames_to_skip must be a non-negative integer")
+    if isinstance(ssim_threshold, bool) or not isinstance(ssim_threshold, int) or not 0 <= ssim_threshold <= 100:
+        raise ValueError("ssim_threshold must be an integer between 0 and 100")
     if device not in {"cpu", "cuda:0"}:
         raise ValueError("device must be 'cpu' or 'cuda:0'")
     if video_path.resolve() == output_path.resolve():
@@ -267,10 +301,12 @@ def extract_subtitles(
         raise ValueError("Could not determine a valid video frame rate")
 
     duration = frame_count / fps if frame_count > 0 else 0.0
-    frame_step = max(1, round(sample_interval * fps))
+    frame_step = frames_to_skip + 1
     actual_interval = frame_step / fps
     collector = _SubtitleCollector(actual_interval, max(0.75, actual_interval * 2.5))
     frame_index = 0
+    previous_ssim_region = None
+    last_ocr_text = ""
 
     try:
         while True:
@@ -281,7 +317,22 @@ def extract_subtitles(
             if frame_index % frame_step == 0:
                 timestamp = frame_index / fps
                 rgb_image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                text = _recognize_frame(rgb_image, detector, recognizer, all_regions)
+                is_similar = False
+                if ssim_threshold < 100:
+                    current_ssim_region = _ssim_region(rgb_image, all_regions)
+                    if previous_ssim_region is not None:
+                        is_similar = _frames_are_similar(
+                            previous_ssim_region,
+                            current_ssim_region,
+                            ssim_threshold,
+                        )
+                    previous_ssim_region = current_ssim_region
+
+                if is_similar:
+                    text = last_ocr_text
+                else:
+                    text = _recognize_frame(rgb_image, detector, recognizer, all_regions)
+                    last_ocr_text = text
                 collector.add(timestamp, text)
                 if progress_callback:
                     progress_callback(timestamp, duration)
