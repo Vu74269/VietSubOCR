@@ -79,6 +79,12 @@ def main() -> None:
         help="Mask pixels with grayscale brightness at or below this value before OCR (default: disabled)",
     )
     parser.add_argument(
+        "--confidence-threshold",
+        type=_percentage,
+        default=None,
+        help="Discard VietOCR text-box results with confidence below this percentage (default: disabled)",
+    )
+    parser.add_argument(
         "--crop-zone",
         action="append",
         type=_crop_zone,
@@ -124,6 +130,7 @@ def main() -> None:
         frames_to_skip=args.frames_to_skip,
         ssim_threshold=args.ssim_threshold,
         brightness_threshold=args.brightness_threshold,
+        confidence_threshold=args.confidence_threshold,
         crop_zones=args.crop_zone,
         device=args.device,
         all_regions=args.all_regions,

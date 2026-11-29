@@ -60,6 +60,10 @@ saved. Enabling this option limits the detection batch to four frames to bound
 memory use.
 The optional **Brightness threshold (0-255)** masks darker pixels before
 detection and OCR; leave it blank to disable the filter.
+The optional **Confidence threshold (%)** discards text-box results whose
+VietOCR average token probability is below the selected percentage. Leave it
+blank to keep all non-empty recognitions. This score is per text box and is not
+directly comparable to VideOCR's PaddleOCR word confidence.
 
 ## Run the command line
 
@@ -78,6 +82,9 @@ Useful options:
 - `--brightness-threshold 150`: black out pixels whose grayscale brightness is
   at or below the selected threshold before detection and OCR. Omit the option
   to disable the filter. It is most useful for bright subtitles on dark scenes.
+- `--confidence-threshold 75`: discard VietOCR text-box results below the
+  selected confidence percentage. Omit the option to disable confidence
+  filtering.
 - `--crop-zone X,Y,WIDTH,HEIGHT`: limit OCR to a frame region in pixels; repeat
   the option for a second region. At most two zones are allowed.
 - `--device cpu` or `--device cuda:0`

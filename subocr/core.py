@@ -4,7 +4,7 @@ import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Literal, Protocol, overload
 
 
 RECOGNITION_MODEL_REPO = "Vu74269/vietocr-animesub-finetune-v2"
@@ -22,7 +22,11 @@ class Detector(Protocol):
 
 
 class Recognizer(Protocol):
-    def predict(self, image: Any) -> str: ...
+    @overload
+    def predict(self, image: Any, return_prob: Literal[False] = False) -> str: ...
+
+    @overload
+    def predict(self, image: Any, return_prob: Literal[True]) -> tuple[str, Any]: ...
 
 
 @dataclass
@@ -377,6 +381,7 @@ def _recognize_detected_frame(
     detected: list[Any],
     recognizer: Recognizer,
     all_regions: bool,
+    confidence_threshold: int | None = None,
 ) -> str:
     import numpy as np
 
@@ -420,7 +425,31 @@ def _recognize_detected_frame(
     for row in sorted(rows, key=lambda item: item["top"]):
         recognized_boxes = []
         for _, polygon in sorted(row["boxes"], key=lambda item: item[0]):
-            text = recognizer.predict(_crop_text_region(rgb_image, polygon)).strip()
+            crop = _crop_text_region(rgb_image, polygon)
+            if confidence_threshold is None or confidence_threshold == 0:
+                text = recognizer.predict(crop).strip()
+            else:
+                prediction = recognizer.predict(crop, return_prob=True)
+                if not isinstance(prediction, tuple) or len(prediction) != 2:
+                    raise RuntimeError(
+                        "VietOCR did not return a confidence score for this text box"
+                    )
+                text, confidence = prediction
+                text = text.strip()
+                if not text:
+                    continue
+                if confidence is None:
+                    raise RuntimeError(
+                        "VietOCR confidence filtering is unavailable with the "
+                        "current decoder; disable the confidence threshold"
+                    )
+                confidence_score = float(confidence)
+                if not math.isfinite(confidence_score) or not 0 <= confidence_score <= 1:
+                    raise RuntimeError(
+                        f"VietOCR returned an invalid confidence score: {confidence_score}"
+                    )
+                if confidence_score * 100 < confidence_threshold:
+                    continue
             if text:
                 recognized_boxes.append(text)
         if recognized_boxes:
@@ -492,6 +521,7 @@ def extract_subtitles(
     progress_callback: Callable[[float, float], None] | None = None,
     save_detection_frames_dir: str | Path | None = None,
     brightness_threshold: int | None = None,
+    confidence_threshold: int | None = None,
 ) -> int:
     """Extract Vietnamese hardcoded subtitles and save them in SRT format."""
     import cv2
@@ -510,6 +540,12 @@ def extract_subtitles(
         or not 0 <= brightness_threshold <= 255
     ):
         raise ValueError("brightness_threshold must be an integer between 0 and 255")
+    if confidence_threshold is not None and (
+        isinstance(confidence_threshold, bool)
+        or not isinstance(confidence_threshold, int)
+        or not 0 <= confidence_threshold <= 100
+    ):
+        raise ValueError("confidence_threshold must be an integer between 0 and 100")
     if device not in {"cpu", "cuda:0"}:
         raise ValueError("device must be 'cpu' or 'cuda:0'")
     if video_path.resolve() == output_path.resolve():
@@ -601,6 +637,7 @@ def extract_subtitles(
                             [{"dt_polys": polygons}],
                             recognizer,
                             True,
+                            confidence_threshold,
                         )
                         for region, polygons in zip(
                             regions,

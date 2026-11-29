@@ -315,13 +315,14 @@ class SubOCRApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("SubOCR - Vietnamese subtitle extractor")
-        self.root.geometry("700x500")
+        self.root.geometry("700x530")
         self.messages: queue.Queue[_AppMessage] = queue.Queue()
         self.video_path = tk.StringVar()
         self.output_path = tk.StringVar()
         self.frames_to_skip = tk.StringVar(value="1")
         self.ssim_threshold = tk.StringVar(value="94")
         self.brightness_threshold = tk.StringVar(value="")
+        self.confidence_threshold = tk.StringVar(value="")
         self.device = tk.StringVar(value="cpu")
         self.all_regions = tk.BooleanVar(value=False)
         self.save_detection_frames = tk.BooleanVar(value=False)
@@ -394,18 +395,36 @@ class SubOCRApp:
             sticky="w",
         )
 
+        ttk.Label(frame, text="Confidence threshold (%)").grid(
+            row=8,
+            column=0,
+            sticky="w",
+            pady=6,
+        )
+        ttk.Entry(frame, textvariable=self.confidence_threshold, width=12).grid(
+            row=8,
+            column=1,
+            sticky="w",
+            padx=8,
+        )
+        ttk.Label(frame, text="Blank to disable").grid(
+            row=8,
+            column=2,
+            sticky="w",
+        )
+
         self.progress = ttk.Progressbar(frame, mode="determinate", maximum=100)
-        self.progress.grid(row=8, column=0, columnspan=3, sticky="ew", pady=(14, 8))
+        self.progress.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(14, 8))
         self.status = tk.StringVar(value="Ready")
-        ttk.Label(frame, textvariable=self.status).grid(row=9, column=0, columnspan=2, sticky="w")
-        ttk.Label(frame, textvariable=self.elapsed_status).grid(row=9, column=2, sticky="e")
+        ttk.Label(frame, textvariable=self.status).grid(row=10, column=0, columnspan=2, sticky="w")
+        ttk.Label(frame, textvariable=self.elapsed_status).grid(row=10, column=2, sticky="e")
         self.start_button = ttk.Button(frame, text="Extract subtitles", command=self._start)
-        self.start_button.grid(row=10, column=0, columnspan=3, pady=16)
+        self.start_button.grid(row=11, column=0, columnspan=3, pady=16)
         ttk.Label(
             frame,
             text="Selected crop zones override the bottom-third default and full-frame option.",
             wraplength=620,
-        ).grid(row=11, column=0, columnspan=3, sticky="w")
+        ).grid(row=12, column=0, columnspan=3, sticky="w")
 
     def _browse_video(self) -> None:
         selected = filedialog.askopenfilename(
@@ -468,12 +487,21 @@ class SubOCRApp:
                 raise ValueError(
                     "Brightness threshold must be an integer from 0 to 255."
                 ) from error
+            confidence_text = self.confidence_threshold.get().strip()
+            try:
+                confidence_threshold = int(confidence_text) if confidence_text else None
+            except ValueError as error:
+                raise ValueError(
+                    "Confidence threshold must be an integer from 0 to 100."
+                ) from error
             if frames_to_skip < 0:
                 raise ValueError("Frames to skip must be zero or greater.")
             if not 0 <= ssim_threshold <= 100:
                 raise ValueError("SSIM threshold must be between 0 and 100.")
             if brightness_threshold is not None and not 0 <= brightness_threshold <= 255:
                 raise ValueError("Brightness threshold must be between 0 and 255.")
+            if confidence_threshold is not None and not 0 <= confidence_threshold <= 100:
+                raise ValueError("Confidence threshold must be between 0 and 100.")
             if not video.is_file():
                 raise ValueError("Select an existing video file.")
             if self.device.get() not in ("cpu", "cuda:0"):
@@ -502,6 +530,7 @@ class SubOCRApp:
                 frames_to_skip,
                 ssim_threshold,
                 brightness_threshold,
+                confidence_threshold,
                 self.device.get(),
                 self.all_regions.get(),
                 [zone.copy() for zone in self.crop_zones],
@@ -518,6 +547,7 @@ class SubOCRApp:
         frames_to_skip: int,
         ssim_threshold: int,
         brightness_threshold: int | None,
+        confidence_threshold: int | None,
         device: str,
         all_regions: bool,
         crop_zones: list[dict[str, int]],
@@ -530,6 +560,7 @@ class SubOCRApp:
                 frames_to_skip=frames_to_skip,
                 ssim_threshold=ssim_threshold,
                 brightness_threshold=brightness_threshold,
+                confidence_threshold=confidence_threshold,
                 device=device,
                 all_regions=all_regions,
                 crop_zones=crop_zones,
