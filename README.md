@@ -53,6 +53,11 @@ Use **Select on frame...** to draw one or two crop regions; only those regions
 are sent to OCR. Selected regions override the default bottom-third crop and
 the full-frame option. Without crop regions, enable full-frame detection if
 subtitles may appear outside the bottom third of the picture.
+Enable **Save frames with boxes** to export full-size video frames with
+detected bounding boxes drawn in green. The images go beside the SRT in a
+`<srt-stem>_detections` folder as JPEGs; frames without detections are not
+saved. Enabling this option limits the detection batch to four frames to bound
+memory use.
 
 ## Run the command line
 
@@ -72,6 +77,8 @@ Useful options:
   the option for a second region. At most two zones are allowed.
 - `--device cpu` or `--device cuda:0`
 - `--all-regions`: detect text in the full frame.
+- `--save-detections`: save full-size frames with detected boxes to a
+  `<srt-stem>_detections` folder beside the SRT output.
 
 The default settings match VideOCR's `frames_to_skip=1` and
 `ssim_threshold=94`. When a similar frame is skipped, SubOCR reuses the last

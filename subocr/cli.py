@@ -80,12 +80,22 @@ def main() -> None:
         action="store_true",
         help="Recognize text across the full frame instead of cropping to the bottom third",
     )
+    parser.add_argument(
+        "--save-detections",
+        action="store_true",
+        help="Save full-size frames with detected boxes beside the SRT output",
+    )
     args = parser.parse_args()
     if args.crop_zone and len(args.crop_zone) > 2:
         parser.error("--crop-zone can be specified at most twice")
 
     video = Path(args.video)
     output = Path(args.output) if args.output else video.with_suffix(".srt")
+    detection_frames_dir = (
+        output.parent / f"{output.stem}_detections"
+        if args.save_detections
+        else None
+    )
 
     def report_progress(current: float, duration: float) -> None:
         if duration > 0:
@@ -101,8 +111,11 @@ def main() -> None:
         device=args.device,
         all_regions=args.all_regions,
         progress_callback=report_progress,
+        save_detection_frames_dir=detection_frames_dir,
     )
     print(f"\nSaved {count} subtitle(s) to {output}")
+    if detection_frames_dir is not None:
+        print(f"Frames with detected boxes (if any) saved to {detection_frames_dir}")
 
 
 if __name__ == "__main__":

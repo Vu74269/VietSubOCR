@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -12,6 +13,8 @@ _STITCH_MAX_HEIGHT = 1500
 _STITCH_SPACING = 10
 _STITCH_MAX_COLS = 3
 _STITCH_MAX_ROWS = 10
+# Keep the full-resolution frames retained for overlays within a bounded batch.
+_ANNOTATED_FRAME_BATCH_LIMIT = 4
 
 
 class Detector(Protocol):
@@ -27,6 +30,15 @@ class _Caption:
     start: float
     last_seen: float
     text: str
+
+
+@dataclass
+class _PendingFrameEvent:
+    timestamp: float
+    region_indices: list[int] | None
+    frame_index: int | None = None
+    source_frame: Any | None = None
+    region_bounds: list[tuple[int, int, int, int]] | None = None
 
 
 class _SubtitleCollector:
@@ -293,6 +305,65 @@ def _crop_text_region(rgb_image: Any, polygon: Any) -> Any:
     return Image.fromarray(crop)
 
 
+def _save_detection_overlay(
+    frame: Any,
+    frame_index: int,
+    run_id: int,
+    output_dir: Path,
+    regions: list[Any],
+    region_bounds: list[tuple[int, int, int, int]],
+    polygons_by_region: list[list[Any]],
+) -> Path | None:
+    import cv2
+    import numpy as np
+
+    if not any(polygons_by_region):
+        return None
+
+    annotated_frame = frame.copy()
+    for region, bounds, polygons in zip(
+        regions,
+        region_bounds,
+        polygons_by_region,
+        strict=True,
+    ):
+        origin_x, origin_y, original_width, original_height = bounds
+        region_height, region_width = region.shape[:2]
+        scale_x = original_width / region_width
+        scale_y = original_height / region_height
+        for polygon in polygons:
+            points = np.asarray(polygon, dtype=np.float32).reshape(-1, 2)
+            points[:, 0] = origin_x + points[:, 0] * scale_x
+            points[:, 1] = origin_y + points[:, 1] * scale_y
+            points[:, 0] = np.clip(np.rint(points[:, 0]), 0, frame.shape[1] - 1)
+            points[:, 1] = np.clip(np.rint(points[:, 1]), 0, frame.shape[0] - 1)
+            cv2.polylines(
+                annotated_frame,
+                [points.astype(np.int32)],
+                isClosed=True,
+                color=(0, 255, 0),
+                thickness=2,
+                lineType=cv2.LINE_AA,
+            )
+
+    success, encoded = cv2.imencode(
+        ".jpg",
+        annotated_frame,
+        [cv2.IMWRITE_JPEG_QUALITY, 95],
+    )
+    if not success:
+        raise OSError("Could not encode a frame with detected bounding boxes")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / f"frame_{frame_index:08d}_{run_id}.jpg"
+    try:
+        with path.open("xb") as output_file:
+            output_file.write(encoded.tobytes())
+    except FileExistsError as error:
+        raise FileExistsError(f"Detection frame already exists: {path}") from error
+    return path
+
+
 def _recognize_detected_frame(
     rgb_image: Any,
     detected: list[Any],
@@ -411,6 +482,7 @@ def extract_subtitles(
     all_regions: bool = False,
     crop_zones: list[dict[str, int]] | None = None,
     progress_callback: Callable[[float, float], None] | None = None,
+    save_detection_frames_dir: str | Path | None = None,
 ) -> int:
     """Extract Vietnamese hardcoded subtitles and save them in SRT format."""
     import cv2
@@ -427,6 +499,12 @@ def extract_subtitles(
         raise ValueError("device must be 'cpu' or 'cuda:0'")
     if video_path.resolve() == output_path.resolve():
         raise ValueError("The output subtitle path must not overwrite the input video")
+    detection_output_dir = (
+        Path(save_detection_frames_dir)
+        if save_detection_frames_dir is not None
+        else None
+    )
+    detection_run_id = time.time_ns() if detection_output_dir is not None else None
 
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
@@ -451,7 +529,7 @@ def extract_subtitles(
         last_ocr_text = ""
         region_count = len(crop_zones) or 1
         pending_regions = [[] for _ in range(region_count)]
-        pending_events: list[tuple[float, list[int] | None]] = []
+        pending_events: list[_PendingFrameEvent] = []
         pending_frame_count = 0
         pending_frame_limit: int | None = None
 
@@ -460,11 +538,47 @@ def extract_subtitles(
             if not pending_frame_count:
                 return
 
-            recognized_by_region = []
+            polygons_by_zone = []
             for regions in pending_regions:
                 mosaic, mappings = _stitch_detection_regions(regions)
                 detections = detector.predict(mosaic)
-                polygons_by_region = _unstitch_detection_polygons(detections, mappings)
+                polygons_by_zone.append(
+                    _unstitch_detection_polygons(detections, mappings)
+                )
+
+            if detection_output_dir is not None and detection_run_id is not None:
+                for event in pending_events:
+                    if (
+                        event.region_indices is None
+                        or event.source_frame is None
+                        or event.frame_index is None
+                        or event.region_bounds is None
+                    ):
+                        continue
+                    event_regions = [
+                        pending_regions[region_index][batch_index]
+                        for region_index, batch_index in enumerate(event.region_indices)
+                    ]
+                    event_polygons = [
+                        polygons_by_zone[region_index][batch_index]
+                        for region_index, batch_index in enumerate(event.region_indices)
+                    ]
+                    _save_detection_overlay(
+                        event.source_frame,
+                        event.frame_index,
+                        detection_run_id,
+                        detection_output_dir,
+                        event_regions,
+                        event.region_bounds,
+                        event_polygons,
+                    )
+
+            recognized_by_region = []
+            for regions, polygons_by_region in zip(
+                pending_regions,
+                polygons_by_zone,
+                strict=True,
+            ):
                 recognized_by_region.append(
                     [
                         _recognize_detected_frame(
@@ -481,17 +595,17 @@ def extract_subtitles(
                     ]
                 )
 
-            for timestamp, region_indices in pending_events:
-                if region_indices is None:
+            for event in pending_events:
+                if event.region_indices is None:
                     text = last_ocr_text
                 else:
                     region_texts = [
                         recognized_by_region[region_index][batch_index]
-                        for region_index, batch_index in enumerate(region_indices)
+                        for region_index, batch_index in enumerate(event.region_indices)
                     ]
                     text = "\n".join(text for text in region_texts if text)
                     last_ocr_text = text
-                collector.add(timestamp, text)
+                collector.add(event.timestamp, text)
 
             for regions in pending_regions:
                 regions.clear()
@@ -508,14 +622,22 @@ def extract_subtitles(
                 timestamp = frame_index / fps
                 rgb_image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 if crop_zones:
+                    region_bounds = [
+                        (zone["x"], zone["y"], zone["width"], zone["height"])
+                        for zone in crop_zones
+                    ]
                     processing_regions = [
                         rgb_image[zone["y"]:zone["y"] + zone["height"], zone["x"]:zone["x"] + zone["width"]]
                         for zone in crop_zones
                     ]
                 elif all_regions:
+                    height, width = rgb_image.shape[:2]
+                    region_bounds = [(0, 0, width, height)]
                     processing_regions = [rgb_image]
                 else:
-                    bottom_start = (rgb_image.shape[0] * 2) // 3
+                    height, width = rgb_image.shape[:2]
+                    bottom_start = (height * 2) // 3
+                    region_bounds = [(0, bottom_start, width, height - bottom_start)]
                     processing_regions = [rgb_image[bottom_start:, :]]
                 processing_regions = [
                     _resize_detection_region(region)
@@ -540,10 +662,10 @@ def extract_subtitles(
 
                 if is_similar:
                     if pending_frame_count:
-                        if pending_events[-1][1] is None:
-                            pending_events[-1] = (timestamp, None)
+                        if pending_events[-1].region_indices is None:
+                            pending_events[-1].timestamp = timestamp
                         else:
-                            pending_events.append((timestamp, None))
+                            pending_events.append(_PendingFrameEvent(timestamp, None))
                     else:
                         collector.add(timestamp, last_ocr_text)
                 else:
@@ -558,11 +680,28 @@ def extract_subtitles(
                             _detection_batch_limit(region.shape[1], region.shape[0])
                             for region in processing_regions
                         )
+                        if detection_output_dir is not None:
+                            pending_frame_limit = min(
+                                pending_frame_limit,
+                                _ANNOTATED_FRAME_BATCH_LIMIT,
+                            )
                     region_indices = []
                     for region_index, region in enumerate(processing_regions):
                         region_indices.append(len(pending_regions[region_index]))
                         pending_regions[region_index].append(region)
-                    pending_events.append((timestamp, region_indices))
+                    pending_events.append(
+                        _PendingFrameEvent(
+                            timestamp,
+                            region_indices,
+                            frame_index=frame_index,
+                            source_frame=(
+                                frame.copy()
+                                if detection_output_dir is not None
+                                else None
+                            ),
+                            region_bounds=region_bounds,
+                        )
+                    )
                     pending_frame_count += 1
                     if pending_frame_limit is None:
                         raise RuntimeError("Detection batch limit was not initialized")

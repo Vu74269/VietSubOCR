@@ -24,6 +24,7 @@ class _Progress:
 class _Finished:
     count: int
     output: Path
+    detection_frames_dir: Path | None = None
 
 
 @dataclass
@@ -56,15 +57,22 @@ class CropRegionSelector:
             Image.Resampling.LANCZOS,
         )
         self.photo = ImageTk.PhotoImage(self.preview)
+        self.selected_zone: int | None = None
+        self.drag_mode: str | None = None
         self.drag_start: tuple[int, int] | None = None
         self.drag_item: int | None = None
+        self.drag_zone_index: int | None = None
+        self.drag_origin_zone: dict[str, int] | None = None
 
         self.window = tk.Toplevel(root)
         self.window.title("Select crop regions")
         self.window.transient(root)
         ttk.Label(
             self.window,
-            text="Drag to select up to two regions. These areas will be OCR'd on every frame.",
+            text=(
+                "Drag outside a region to add one. Drag inside to move it; "
+                "drag its bottom-right handle to resize."
+            ),
             padding=(10, 8),
         ).pack(anchor="w")
         self.canvas = tk.Canvas(
@@ -78,14 +86,28 @@ class CropRegionSelector:
         self.canvas.bind("<ButtonPress-1>", self._start_selection)
         self.canvas.bind("<B1-Motion>", self._update_selection)
         self.canvas.bind("<ButtonRelease-1>", self._finish_selection)
+        self.canvas.bind("<Delete>", self._remove_selected_event)
+        self.canvas.bind("<BackSpace>", self._remove_selected_event)
 
         controls = ttk.Frame(self.window, padding=10)
         controls.pack(fill=tk.X)
         self.status = tk.StringVar()
         ttk.Label(controls, textvariable=self.status).pack(side=tk.LEFT, expand=True, anchor="w")
+        self.remove_button = ttk.Button(
+            controls,
+            text="Remove selected",
+            command=self._remove_selected,
+            state=tk.DISABLED,
+        )
+        self.remove_button.pack(side=tk.LEFT, padx=4)
         ttk.Button(controls, text="Clear all", command=self._clear).pack(side=tk.LEFT, padx=4)
         ttk.Button(controls, text="Cancel", command=self.window.destroy).pack(side=tk.LEFT, padx=4)
         ttk.Button(controls, text="Use zones", command=self._save).pack(side=tk.LEFT, padx=4)
+        ttk.Label(
+            self.window,
+            text="No regions selected uses the default bottom-third crop.",
+            padding=(10, 0, 10, 8),
+        ).pack(anchor="w")
         self._redraw()
         self.window.grab_set()
 
@@ -94,29 +116,113 @@ class CropRegionSelector:
         y = min(max(event.y, 0), self.display_height - 1)
         return x, y
 
+    def _source_point(self, point: tuple[int, int]) -> tuple[int, int]:
+        return round(point[0] * self.scale_x), round(point[1] * self.scale_y)
+
+    def _hit_test(self, point: tuple[int, int]) -> tuple[int, str] | None:
+        x, y = point
+        for index in reversed(range(len(self.zones))):
+            zone = self.zones[index]
+            left = zone["x"] / self.scale_x
+            top = zone["y"] / self.scale_y
+            right = (zone["x"] + zone["width"]) / self.scale_x
+            bottom = (zone["y"] + zone["height"]) / self.scale_y
+            if abs(x - right) <= 8 and abs(y - bottom) <= 8:
+                return index, "resize"
+            if left <= x <= right and top <= y <= bottom:
+                return index, "move"
+        return None
+
     def _start_selection(self, event: tk.Event) -> None:
-        if len(self.zones) >= 2:
-            self.status.set("Maximum two regions. Clear all to redraw.")
+        self.canvas.focus_set()
+        point = self._clamped_point(event)
+        hit = self._hit_test(point)
+        self.drag_start = point
+        if hit is not None:
+            self.drag_zone_index, self.drag_mode = hit
+            self.selected_zone = self.drag_zone_index
+            self.drag_origin_zone = self.zones[self.drag_zone_index].copy()
+            self._redraw()
             return
-        self.drag_start = self._clamped_point(event)
+
+        if len(self.zones) >= 2:
+            self.drag_start = None
+            self.status.set("Maximum two regions. Remove one before adding another.")
+            return
+
+        self.selected_zone = None
+        self.drag_mode = "draw"
+        self.drag_origin_zone = None
+        self._redraw()
         self.drag_item = self.canvas.create_rectangle(
-            *self.drag_start,
-            *self.drag_start,
+            *point,
+            *point,
             outline="#00ff00",
             width=2,
         )
 
     def _update_selection(self, event: tk.Event) -> None:
-        if self.drag_start is not None and self.drag_item is not None:
-            self.canvas.coords(self.drag_item, *self._clamped_point(event))
+        if self.drag_start is None or self.drag_mode is None:
+            return
+
+        point = self._clamped_point(event)
+        if self.drag_mode == "draw":
+            if self.drag_item is not None:
+                self.canvas.coords(self.drag_item, *self.drag_start, *point)
+            return
+
+        if self.drag_zone_index is None or self.drag_origin_zone is None:
+            return
+
+        source_x, source_y = self._source_point(point)
+        start_x, start_y = self._source_point(self.drag_start)
+        original = self.drag_origin_zone
+        if self.drag_mode == "move":
+            width = original["width"]
+            height = original["height"]
+            x = min(
+                max(original["x"] + source_x - start_x, 0),
+                self.image_width - width,
+            )
+            y = min(
+                max(original["y"] + source_y - start_y, 0),
+                self.image_height - height,
+            )
+            self.zones[self.drag_zone_index] = {
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+            }
+        elif self.drag_mode == "resize":
+            right = min(
+                max(original["x"] + 8, original["x"] + source_x - start_x + original["width"]),
+                self.image_width,
+            )
+            bottom = min(
+                max(original["y"] + 8, original["y"] + source_y - start_y + original["height"]),
+                self.image_height,
+            )
+            self.zones[self.drag_zone_index] = {
+                "x": original["x"],
+                "y": original["y"],
+                "width": right - original["x"],
+                "height": bottom - original["y"],
+            }
+        self._redraw()
 
     def _finish_selection(self, event: tk.Event) -> None:
-        if self.drag_start is None:
+        if self.drag_start is None or self.drag_mode is None:
             return
+        if self.drag_mode != "draw":
+            self._update_selection(event)
+            self._reset_drag()
+            self._redraw()
+            return
+
         x0, y0 = self.drag_start
         x1, y1 = self._clamped_point(event)
-        self.drag_start = None
-        self.drag_item = None
+        self._reset_drag()
 
         left, right = sorted((x0, x1))
         top, bottom = sorted((y0, y1))
@@ -127,12 +233,20 @@ class CropRegionSelector:
         width = right_px - x
         height = bottom_px - y
         if width < 8 or height < 8:
-            self.status.set("Region must be at least 8x8 pixels.")
             self._redraw()
+            self.status.set("Region must be at least 8x8 pixels.")
             return
 
         self.zones.append({"x": x, "y": y, "width": width, "height": height})
+        self.selected_zone = len(self.zones) - 1
         self._redraw()
+
+    def _reset_drag(self) -> None:
+        self.drag_mode = None
+        self.drag_start = None
+        self.drag_item = None
+        self.drag_zone_index = None
+        self.drag_origin_zone = None
 
     def _redraw(self) -> None:
         self.canvas.delete("all")
@@ -143,19 +257,54 @@ class CropRegionSelector:
             y0 = zone["y"] / self.scale_y
             x1 = (zone["x"] + zone["width"]) / self.scale_x
             y1 = (zone["y"] + zone["height"]) / self.scale_y
-            self.canvas.create_rectangle(x0, y0, x1, y1, outline=colors[index], width=2)
+            color = "#ffff00" if index == self.selected_zone else colors[index]
+            self.canvas.create_rectangle(x0, y0, x1, y1, outline=color, width=2)
             self.canvas.create_text(
                 x0 + 5,
                 y0 + 5,
                 text=str(index + 1),
-                fill=colors[index],
+                fill=color,
                 anchor="nw",
             )
-        self.status.set(f"{len(self.zones)} of 2 crop regions selected")
+            if index == self.selected_zone:
+                self.canvas.create_rectangle(
+                    x1 - 5,
+                    y1 - 5,
+                    x1 + 5,
+                    y1 + 5,
+                    fill=color,
+                    outline=color,
+                )
+        self.remove_button.configure(
+            state=tk.NORMAL if self.selected_zone is not None else tk.DISABLED
+        )
+        if self.selected_zone is None:
+            self.status.set(f"{len(self.zones)} of 2 regions selected")
+        else:
+            zone = self.zones[self.selected_zone]
+            self.status.set(
+                f"Region {self.selected_zone + 1}: "
+                f"x={zone['x']}, y={zone['y']}, "
+                f"w={zone['width']}, h={zone['height']}"
+            )
 
     def _clear(self) -> None:
         self.zones.clear()
+        self.selected_zone = None
+        self._reset_drag()
         self._redraw()
+
+    def _remove_selected(self) -> None:
+        if self.selected_zone is None:
+            return
+        self.zones.pop(self.selected_zone)
+        self.selected_zone = None
+        self._redraw()
+
+    def _remove_selected_event(self, event: tk.Event) -> str:
+        if event.keysym in {"Delete", "BackSpace"}:
+            self._remove_selected()
+        return "break"
 
     def _save(self) -> None:
         self.on_save([zone.copy() for zone in self.zones])
@@ -174,6 +323,7 @@ class SubOCRApp:
         self.ssim_threshold = tk.StringVar(value="94")
         self.device = tk.StringVar(value="cpu")
         self.all_regions = tk.BooleanVar(value=False)
+        self.save_detection_frames = tk.BooleanVar(value=False)
         self.crop_zones: list[dict[str, int]] = []
         self.crop_status = tk.StringVar(value="Default: bottom third")
         self.elapsed_status = tk.StringVar(value="Elapsed: 00:00:00")
@@ -218,6 +368,12 @@ class SubOCRApp:
             text="Detect text in the full frame",
             variable=self.all_regions,
         ).grid(row=6, column=1, sticky="w", padx=8, pady=4)
+        self.save_detection_checkbox = ttk.Checkbutton(
+            frame,
+            text="Save frames with boxes",
+            variable=self.save_detection_frames,
+        )
+        self.save_detection_checkbox.grid(row=6, column=2, sticky="w", pady=4)
 
         self.progress = ttk.Progressbar(frame, mode="determinate", maximum=100)
         self.progress.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(14, 8))
@@ -300,10 +456,16 @@ class SubOCRApp:
 
         self.start_button.configure(state=tk.DISABLED)
         self.crop_button.configure(state=tk.DISABLED)
+        self.save_detection_checkbox.configure(state=tk.DISABLED)
         self.progress.configure(value=0)
         self.status.set("Loading models...")
         self._started_at = time.perf_counter()
         self.elapsed_status.set("Elapsed: 00:00:00")
+        detection_frames_dir = (
+            output.parent / f"{output.stem}_detections"
+            if self.save_detection_frames.get()
+            else None
+        )
         worker = threading.Thread(
             target=self._run_extraction,
             args=(
@@ -314,6 +476,7 @@ class SubOCRApp:
                 self.device.get(),
                 self.all_regions.get(),
                 [zone.copy() for zone in self.crop_zones],
+                detection_frames_dir,
             ),
             daemon=True,
         )
@@ -328,6 +491,7 @@ class SubOCRApp:
         device: str,
         all_regions: bool,
         crop_zones: list[dict[str, int]],
+        detection_frames_dir: Path | None,
     ) -> None:
         try:
             count = extract_subtitles(
@@ -339,8 +503,9 @@ class SubOCRApp:
                 all_regions=all_regions,
                 crop_zones=crop_zones,
                 progress_callback=lambda current, total: self.messages.put(_Progress(current, total)),
+                save_detection_frames_dir=detection_frames_dir,
             )
-            self.messages.put(_Finished(count, output))
+            self.messages.put(_Finished(count, output, detection_frames_dir))
         except Exception as error:
             self.messages.put(_Failed(error))
 
@@ -364,13 +529,21 @@ class SubOCRApp:
             elif isinstance(message, _Finished):
                 self.start_button.configure(state=tk.NORMAL)
                 self.crop_button.configure(state=tk.NORMAL)
+                self.save_detection_checkbox.configure(state=tk.NORMAL)
                 self.progress.configure(value=100)
                 self.status.set(f"Finished: {message.count} subtitle(s)")
                 self._started_at = None
-                messagebox.showinfo("SubOCR", f"Saved {message.count} subtitle(s) to:\n{message.output}")
+                details = f"Saved {message.count} subtitle(s) to:\n{message.output}"
+                if message.detection_frames_dir is not None:
+                    details += (
+                        "\n\nFrames with detected boxes (if any) are saved to:\n"
+                        f"{message.detection_frames_dir}"
+                    )
+                messagebox.showinfo("SubOCR", details)
             elif isinstance(message, _Failed):
                 self.start_button.configure(state=tk.NORMAL)
                 self.crop_button.configure(state=tk.NORMAL)
+                self.save_detection_checkbox.configure(state=tk.NORMAL)
                 self.status.set("Extraction failed")
                 self._started_at = None
                 messagebox.showerror("SubOCR error", str(message.error))
