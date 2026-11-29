@@ -148,6 +148,14 @@ def _resize_detection_region(rgb_image: Any) -> Any:
     )
 
 
+def _apply_brightness_threshold(rgb_image: Any, threshold: int) -> Any:
+    import cv2
+
+    gray_image = cv2.cvtColor(rgb_image, cv2.COLOR_RGB2GRAY)
+    _, mask = cv2.threshold(gray_image, threshold, 255, cv2.THRESH_BINARY)
+    return cv2.bitwise_and(rgb_image, rgb_image, mask=mask)
+
+
 def _stitch_columns(width: int) -> int:
     return min(
         _STITCH_MAX_COLS,
@@ -483,6 +491,7 @@ def extract_subtitles(
     crop_zones: list[dict[str, int]] | None = None,
     progress_callback: Callable[[float, float], None] | None = None,
     save_detection_frames_dir: str | Path | None = None,
+    brightness_threshold: int | None = None,
 ) -> int:
     """Extract Vietnamese hardcoded subtitles and save them in SRT format."""
     import cv2
@@ -495,6 +504,12 @@ def extract_subtitles(
         raise ValueError("frames_to_skip must be a non-negative integer")
     if isinstance(ssim_threshold, bool) or not isinstance(ssim_threshold, int) or not 0 <= ssim_threshold <= 100:
         raise ValueError("ssim_threshold must be an integer between 0 and 100")
+    if brightness_threshold is not None and (
+        isinstance(brightness_threshold, bool)
+        or not isinstance(brightness_threshold, int)
+        or not 0 <= brightness_threshold <= 255
+    ):
+        raise ValueError("brightness_threshold must be an integer between 0 and 255")
     if device not in {"cpu", "cuda:0"}:
         raise ValueError("device must be 'cpu' or 'cuda:0'")
     if video_path.resolve() == output_path.resolve():
@@ -643,6 +658,11 @@ def extract_subtitles(
                     _resize_detection_region(region)
                     for region in processing_regions
                 ]
+                if brightness_threshold is not None:
+                    processing_regions = [
+                        _apply_brightness_threshold(region, brightness_threshold)
+                        for region in processing_regions
+                    ]
                 is_similar = False
                 if ssim_threshold < 100:
                     current_ssim_regions = [

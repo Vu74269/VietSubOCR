@@ -58,6 +58,8 @@ detected bounding boxes drawn in green. The images go beside the SRT in a
 `<srt-stem>_detections` folder as JPEGs; frames without detections are not
 saved. Enabling this option limits the detection batch to four frames to bound
 memory use.
+The optional **Brightness threshold (0-255)** masks darker pixels before
+detection and OCR; leave it blank to disable the filter.
 
 ## Run the command line
 
@@ -73,6 +75,9 @@ Useful options:
   `0` processes every frame.
 - `--ssim-threshold 94`: skip OCR when SSIM for consecutive sampled subtitle
   regions exceeds this percentage. `100` disables SSIM filtering.
+- `--brightness-threshold 150`: black out pixels whose grayscale brightness is
+  at or below the selected threshold before detection and OCR. Omit the option
+  to disable the filter. It is most useful for bright subtitles on dark scenes.
 - `--crop-zone X,Y,WIDTH,HEIGHT`: limit OCR to a frame region in pixels; repeat
   the option for a second region. At most two zones are allowed.
 - `--device cpu` or `--device cuda:0`

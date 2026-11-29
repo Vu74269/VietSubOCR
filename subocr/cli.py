@@ -26,6 +26,16 @@ def _percentage(value: str) -> int:
     return parsed
 
 
+def _brightness_threshold(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be an integer from 0 to 255") from error
+    if not 0 <= parsed <= 255:
+        raise argparse.ArgumentTypeError("must be between 0 and 255")
+    return parsed
+
+
 def _crop_zone(value: str) -> dict[str, int]:
     try:
         x, y, width, height = (int(part.strip()) for part in value.split(","))
@@ -61,6 +71,12 @@ def main() -> None:
         type=_percentage,
         default=94,
         help="Skip OCR when SSIM is above this percentage (default: 94; 100 disables SSIM filtering)",
+    )
+    parser.add_argument(
+        "--brightness-threshold",
+        type=_brightness_threshold,
+        default=None,
+        help="Mask pixels with grayscale brightness at or below this value before OCR (default: disabled)",
     )
     parser.add_argument(
         "--crop-zone",
@@ -107,6 +123,7 @@ def main() -> None:
         output_path=output,
         frames_to_skip=args.frames_to_skip,
         ssim_threshold=args.ssim_threshold,
+        brightness_threshold=args.brightness_threshold,
         crop_zones=args.crop_zone,
         device=args.device,
         all_regions=args.all_regions,
