@@ -26,6 +26,20 @@ def _percentage(value: str) -> int:
     return parsed
 
 
+def _crop_zone(value: str) -> dict[str, int]:
+    try:
+        x, y, width, height = (int(part.strip()) for part in value.split(","))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "must use X,Y,WIDTH,HEIGHT with integer pixel values"
+        ) from error
+    if x < 0 or y < 0 or width < 8 or height < 8:
+        raise argparse.ArgumentTypeError(
+            "X and Y must be non-negative and width and height at least 8"
+        )
+    return {"x": x, "y": y, "width": width, "height": height}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Extract hardcoded Vietnamese subtitles using PaddleOCR and VietOCR."
@@ -49,6 +63,13 @@ def main() -> None:
         help="Skip OCR when SSIM is above this percentage (default: 94; 100 disables SSIM filtering)",
     )
     parser.add_argument(
+        "--crop-zone",
+        action="append",
+        type=_crop_zone,
+        metavar="X,Y,WIDTH,HEIGHT",
+        help="Crop zone in source-frame pixels; repeat once for a second zone (maximum two)",
+    )
+    parser.add_argument(
         "--device",
         choices=("cpu", "cuda:0"),
         default="cpu",
@@ -57,9 +78,11 @@ def main() -> None:
     parser.add_argument(
         "--all-regions",
         action="store_true",
-        help="Recognize text across the full frame instead of the lower 45%%",
+        help="Recognize text across the full frame instead of cropping to the bottom third",
     )
     args = parser.parse_args()
+    if args.crop_zone and len(args.crop_zone) > 2:
+        parser.error("--crop-zone can be specified at most twice")
 
     video = Path(args.video)
     output = Path(args.output) if args.output else video.with_suffix(".srt")
@@ -74,6 +97,7 @@ def main() -> None:
         output_path=output,
         frames_to_skip=args.frames_to_skip,
         ssim_threshold=args.ssim_threshold,
+        crop_zones=args.crop_zone,
         device=args.device,
         all_regions=args.all_regions,
         progress_callback=report_progress,

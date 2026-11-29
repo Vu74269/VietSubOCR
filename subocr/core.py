@@ -80,6 +80,8 @@ def _ssim_region(rgb_image: Any, all_regions: bool) -> Any:
     top = 0 if all_regions else int(height * 0.55)
     left = int(width * 0.35)
     right = max(left + 1, int(width * 0.65))
+    if right - left < 8:
+        left, right = 0, width
     return rgb_image[top:, left:right]
 
 
@@ -104,6 +106,53 @@ def _frames_are_similar(previous: Any, current: Any, threshold: int) -> bool:
         win_size=window_size,
     )
     return score > threshold / 100
+
+
+def _resize_detection_region(rgb_image: Any) -> Any:
+    import cv2
+
+    height, width = rgb_image.shape[:2]
+    scale_ratio = 1.0
+    if width > 720:
+        scale_ratio = 720 / width
+
+    min_required_ratio = 64 / min(width, height)
+    if scale_ratio < min_required_ratio:
+        scale_ratio = min_required_ratio
+
+    target_width = max(2, int(width * scale_ratio) & ~1)
+    target_height = max(2, int(height * scale_ratio) & ~1)
+    if target_width == width and target_height == height:
+        return rgb_image
+    return cv2.resize(
+        rgb_image,
+        (target_width, target_height),
+        interpolation=cv2.INTER_AREA,
+    )
+
+
+def _validate_crop_zones(
+    crop_zones: list[dict[str, int]] | None,
+    frame_width: int,
+    frame_height: int,
+) -> list[dict[str, int]]:
+    if not crop_zones:
+        return []
+    if len(crop_zones) > 2:
+        raise ValueError("At most two crop zones can be selected")
+    if frame_width <= 0 or frame_height <= 0:
+        raise ValueError("Could not determine frame dimensions for crop zones")
+
+    required_keys = {"x", "y", "width", "height"}
+    for index, zone in enumerate(crop_zones, start=1):
+        if set(zone) != required_keys or any(type(value) is not int for value in zone.values()):
+            raise ValueError(f"Crop zone {index} must have integer x, y, width, and height")
+        x, y, width, height = (zone[key] for key in ("x", "y", "width", "height"))
+        if x < 0 or y < 0 or width < 8 or height < 8:
+            raise ValueError(f"Crop zone {index} must be at least 8x8 pixels and start inside the frame")
+        if x + width > frame_width or y + height > frame_height:
+            raise ValueError(f"Crop zone {index} extends outside the {frame_width}x{frame_height} frame")
+    return crop_zones
 
 
 def _ordered_quad(points: Any) -> Any:
@@ -271,6 +320,7 @@ def extract_subtitles(
     ssim_threshold: int = 94,
     device: str = "cpu",
     all_regions: bool = False,
+    crop_zones: list[dict[str, int]] | None = None,
     progress_callback: Callable[[float, float], None] | None = None,
 ) -> int:
     """Extract Vietnamese hardcoded subtitles and save them in SRT format."""
@@ -289,26 +339,28 @@ def extract_subtitles(
     if video_path.resolve() == output_path.resolve():
         raise ValueError("The output subtitle path must not overwrite the input video")
 
-    detector, recognizer = _load_ocr_models(device)
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         raise ValueError(f"Could not open video: {video_path}")
 
-    fps = float(capture.get(cv2.CAP_PROP_FPS))
-    frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
-    if not math.isfinite(fps) or fps <= 0:
-        capture.release()
-        raise ValueError("Could not determine a valid video frame rate")
-
-    duration = frame_count / fps if frame_count > 0 else 0.0
-    frame_step = frames_to_skip + 1
-    actual_interval = frame_step / fps
-    collector = _SubtitleCollector(actual_interval, max(0.75, actual_interval * 2.5))
     frame_index = 0
-    previous_ssim_region = None
-    last_ocr_text = ""
-
     try:
+        fps = float(capture.get(cv2.CAP_PROP_FPS))
+        frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        frame_width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+        frame_height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        if not math.isfinite(fps) or fps <= 0:
+            raise ValueError("Could not determine a valid video frame rate")
+        crop_zones = _validate_crop_zones(crop_zones, frame_width, frame_height)
+
+        duration = frame_count / fps if frame_count > 0 else 0.0
+        frame_step = frames_to_skip + 1
+        actual_interval = frame_step / fps
+        collector = _SubtitleCollector(actual_interval, max(0.75, actual_interval * 2.5))
+        detector, recognizer = _load_ocr_models(device)
+        previous_ssim_regions = None
+        last_ocr_text = ""
+
         while True:
             success, frame = capture.read()
             if not success:
@@ -317,21 +369,50 @@ def extract_subtitles(
             if frame_index % frame_step == 0:
                 timestamp = frame_index / fps
                 rgb_image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                if crop_zones:
+                    processing_regions = [
+                        rgb_image[zone["y"]:zone["y"] + zone["height"], zone["x"]:zone["x"] + zone["width"]]
+                        for zone in crop_zones
+                    ]
+                elif all_regions:
+                    processing_regions = [rgb_image]
+                else:
+                    bottom_start = (rgb_image.shape[0] * 2) // 3
+                    processing_regions = [rgb_image[bottom_start:, :]]
+                processing_regions = [
+                    _resize_detection_region(region)
+                    for region in processing_regions
+                ]
                 is_similar = False
                 if ssim_threshold < 100:
-                    current_ssim_region = _ssim_region(rgb_image, all_regions)
-                    if previous_ssim_region is not None:
-                        is_similar = _frames_are_similar(
-                            previous_ssim_region,
-                            current_ssim_region,
-                            ssim_threshold,
+                    current_ssim_regions = [
+                        _ssim_region(region, True)
+                        for region in processing_regions
+                    ]
+                    if previous_ssim_regions is not None:
+                        is_similar = all(
+                            _frames_are_similar(previous, current, ssim_threshold)
+                            for previous, current in zip(
+                                previous_ssim_regions,
+                                current_ssim_regions,
+                                strict=True,
+                            )
                         )
-                    previous_ssim_region = current_ssim_region
+                    previous_ssim_regions = current_ssim_regions
 
                 if is_similar:
                     text = last_ocr_text
                 else:
-                    text = _recognize_frame(rgb_image, detector, recognizer, all_regions)
+                    recognition_regions = [
+                        _recognize_frame(
+                            region,
+                            detector,
+                            recognizer,
+                            True,
+                        )
+                        for region in processing_regions
+                    ]
+                    text = "\n".join(text for text in recognition_regions if text)
                     last_ocr_text = text
                 collector.add(timestamp, text)
                 if progress_callback:

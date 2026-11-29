@@ -2,8 +2,9 @@
 
 SubOCR extracts hardcoded Vietnamese subtitles from video files. It uses
 PaddleOCR's text-detection model to locate text boxes and the anime-subtitle
-VietOCR checkpoint from Hugging Face to recognize each box. The default scans
-the lower part of the frame, where subtitles usually appear.
+VietOCR checkpoint from Hugging Face to recognize each box. By default, SubOCR
+crops the bottom third of each frame before text detection. Each crop is scaled
+to a maximum width of 720 pixels and a minimum short side of 64 pixels.
 
 ## Requirements
 
@@ -46,8 +47,10 @@ python -m subocr.app
 ```
 
 Choose a video and output `.srt` file, then click **Extract subtitles**.
-Enable full-frame detection if subtitles may appear outside the lower part of
-the picture.
+Use **Select on frame...** to draw one or two crop regions; only those regions
+are sent to OCR. Selected regions override the default bottom-third crop and
+the full-frame option. Without crop regions, enable full-frame detection if
+subtitles may appear outside the bottom third of the picture.
 
 ## Run the command line
 
@@ -63,6 +66,8 @@ Useful options:
   `0` processes every frame.
 - `--ssim-threshold 94`: skip OCR when SSIM for consecutive sampled subtitle
   regions exceeds this percentage. `100` disables SSIM filtering.
+- `--crop-zone X,Y,WIDTH,HEIGHT`: limit OCR to a frame region in pixels; repeat
+  the option for a second region. At most two zones are allowed.
 - `--device cpu` or `--device cuda:0`
 - `--all-regions`: detect text in the full frame.
 
