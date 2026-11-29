@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 import tkinter as tk
 from dataclasses import dataclass
 from pathlib import Path
@@ -175,6 +176,8 @@ class SubOCRApp:
         self.all_regions = tk.BooleanVar(value=False)
         self.crop_zones: list[dict[str, int]] = []
         self.crop_status = tk.StringVar(value="Default: bottom third")
+        self.elapsed_status = tk.StringVar(value="Elapsed: 00:00:00")
+        self._started_at: float | None = None
         self._build_ui()
         self.root.after(100, self._poll_messages)
 
@@ -219,7 +222,8 @@ class SubOCRApp:
         self.progress = ttk.Progressbar(frame, mode="determinate", maximum=100)
         self.progress.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(14, 8))
         self.status = tk.StringVar(value="Ready")
-        ttk.Label(frame, textvariable=self.status).grid(row=8, column=0, columnspan=3, sticky="w")
+        ttk.Label(frame, textvariable=self.status).grid(row=8, column=0, columnspan=2, sticky="w")
+        ttk.Label(frame, textvariable=self.elapsed_status).grid(row=8, column=2, sticky="e")
         self.start_button = ttk.Button(frame, text="Extract subtitles", command=self._start)
         self.start_button.grid(row=9, column=0, columnspan=3, pady=16)
         ttk.Label(
@@ -298,6 +302,8 @@ class SubOCRApp:
         self.crop_button.configure(state=tk.DISABLED)
         self.progress.configure(value=0)
         self.status.set("Loading models...")
+        self._started_at = time.perf_counter()
+        self.elapsed_status.set("Elapsed: 00:00:00")
         worker = threading.Thread(
             target=self._run_extraction,
             args=(
@@ -339,6 +345,12 @@ class SubOCRApp:
             self.messages.put(_Failed(error))
 
     def _poll_messages(self) -> None:
+        if self._started_at is not None:
+            elapsed = int(time.perf_counter() - self._started_at)
+            hours, remainder = divmod(elapsed, 3600)
+            minutes, seconds = divmod(remainder, 60)
+            self.elapsed_status.set(f"Elapsed: {hours:02}:{minutes:02}:{seconds:02}")
+
         while True:
             try:
                 message = self.messages.get_nowait()
@@ -354,11 +366,13 @@ class SubOCRApp:
                 self.crop_button.configure(state=tk.NORMAL)
                 self.progress.configure(value=100)
                 self.status.set(f"Finished: {message.count} subtitle(s)")
+                self._started_at = None
                 messagebox.showinfo("SubOCR", f"Saved {message.count} subtitle(s) to:\n{message.output}")
             elif isinstance(message, _Failed):
                 self.start_button.configure(state=tk.NORMAL)
                 self.crop_button.configure(state=tk.NORMAL)
                 self.status.set("Extraction failed")
+                self._started_at = None
                 messagebox.showerror("SubOCR error", str(message.error))
 
         self.root.after(100, self._poll_messages)

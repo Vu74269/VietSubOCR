@@ -47,6 +47,8 @@ python -m subocr.app
 ```
 
 Choose a video and output `.srt` file, then click **Extract subtitles**.
+The GUI shows elapsed processing time next to the status and keeps the final
+time visible when extraction finishes or fails.
 Use **Select on frame...** to draw one or two crop regions; only those regions
 are sent to OCR. Selected regions override the default bottom-third crop and
 the full-frame option. Without crop regions, enable full-frame detection if
@@ -73,4 +75,7 @@ Useful options:
 
 The default settings match VideOCR's `frames_to_skip=1` and
 `ssim_threshold=94`. When a similar frame is skipped, SubOCR reuses the last
-recognized text to preserve subtitle timing.
+recognized text to preserve subtitle timing. Non-similar detection inputs are
+stitched into a grid per crop zone, up to three columns and ten rows on a
+1500x1500 canvas, then detected in one PaddleOCR call. Results are mapped back
+to their original crop regions before recognition.

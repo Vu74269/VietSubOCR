@@ -7,6 +7,11 @@ from typing import Any, Callable, Protocol
 
 
 RECOGNITION_MODEL_REPO = "Vu74269/vietocr-animesub-finetune-v2"
+_STITCH_MAX_WIDTH = 1500
+_STITCH_MAX_HEIGHT = 1500
+_STITCH_SPACING = 10
+_STITCH_MAX_COLS = 3
+_STITCH_MAX_ROWS = 10
 
 
 class Detector(Protocol):
@@ -131,6 +136,91 @@ def _resize_detection_region(rgb_image: Any) -> Any:
     )
 
 
+def _stitch_columns(width: int) -> int:
+    return min(
+        _STITCH_MAX_COLS,
+        max(1, (_STITCH_MAX_WIDTH + _STITCH_SPACING) // (width + _STITCH_SPACING)),
+    )
+
+
+def _detection_batch_limit(width: int, height: int) -> int:
+    columns = _stitch_columns(width)
+    rows = min(
+        _STITCH_MAX_ROWS,
+        max(1, (_STITCH_MAX_HEIGHT + _STITCH_SPACING) // (height + _STITCH_SPACING)),
+    )
+    return columns * rows
+
+
+def _stitch_detection_regions(
+    regions: list[Any],
+) -> tuple[Any, list[tuple[int, int, int, int]]]:
+    import numpy as np
+
+    if not regions:
+        raise ValueError("Cannot stitch an empty detection batch")
+
+    height, width = regions[0].shape[:2]
+    if any(region.shape[:2] != (height, width) for region in regions):
+        raise ValueError("All images in a detection batch must have the same size")
+
+    columns = _stitch_columns(width)
+    actual_columns = min(len(regions), columns)
+    rows = (len(regions) + columns - 1) // columns
+    canvas_width = actual_columns * width + (actual_columns - 1) * _STITCH_SPACING
+    canvas_height = rows * height + (rows - 1) * _STITCH_SPACING
+    canvas = np.zeros((canvas_height, canvas_width, 3), dtype=regions[0].dtype)
+
+    mappings = []
+    for index, region in enumerate(regions):
+        row = index // columns
+        column = index % columns
+        x = column * (width + _STITCH_SPACING)
+        y = row * (height + _STITCH_SPACING)
+        canvas[y:y + height, x:x + width] = region
+        mappings.append((x, y, width, height))
+
+    return canvas, mappings
+
+
+def _unstitch_detection_polygons(
+    detections: list[Any],
+    mappings: list[tuple[int, int, int, int]],
+) -> list[list[Any]]:
+    import numpy as np
+
+    if len(detections) != 1:
+        raise RuntimeError(
+            "PaddleOCR returned "
+            f"{len(detections)} results for one stitched image"
+        )
+
+    polygons_by_region: list[list[Any]] = [[] for _ in mappings]
+    for polygon in detections[0].get("dt_polys", []):
+        points = np.asarray(polygon, dtype=np.float32).reshape(-1, 2)
+        if points.size == 0:
+            continue
+
+        polygon_left = float(points[:, 0].min())
+        polygon_right = float(points[:, 0].max())
+        polygon_top = float(points[:, 1].min())
+        polygon_bottom = float(points[:, 1].max())
+        for index, (x, y, width, height) in enumerate(mappings):
+            left = max(polygon_left, x)
+            right = min(polygon_right, x + width)
+            top = max(polygon_top, y)
+            bottom = min(polygon_bottom, y + height)
+            if right - left < 5 or bottom - top < 5:
+                continue
+
+            local_points = points.copy()
+            local_points[:, 0] = np.clip(local_points[:, 0] - x, 0, width - 1)
+            local_points[:, 1] = np.clip(local_points[:, 1] - y, 0, height - 1)
+            polygons_by_region[index].append(local_points.tolist())
+
+    return polygons_by_region
+
+
 def _validate_crop_zones(
     crop_zones: list[dict[str, int]] | None,
     frame_width: int,
@@ -203,15 +293,14 @@ def _crop_text_region(rgb_image: Any, polygon: Any) -> Any:
     return Image.fromarray(crop)
 
 
-def _recognize_frame(
+def _recognize_detected_frame(
     rgb_image: Any,
-    detector: Detector,
+    detected: list[Any],
     recognizer: Recognizer,
     all_regions: bool,
 ) -> str:
     import numpy as np
 
-    detected = detector.predict(rgb_image)
     polygons = []
     for result in detected:
         polygons.extend(result.get("dt_polys", []))
@@ -360,6 +449,55 @@ def extract_subtitles(
         detector, recognizer = _load_ocr_models(device)
         previous_ssim_regions = None
         last_ocr_text = ""
+        region_count = len(crop_zones) or 1
+        pending_regions = [[] for _ in range(region_count)]
+        pending_events: list[tuple[float, list[int] | None]] = []
+        pending_frame_count = 0
+        pending_frame_limit: int | None = None
+
+        def flush_detection_batch() -> None:
+            nonlocal last_ocr_text, pending_frame_count, pending_frame_limit
+            if not pending_frame_count:
+                return
+
+            recognized_by_region = []
+            for regions in pending_regions:
+                mosaic, mappings = _stitch_detection_regions(regions)
+                detections = detector.predict(mosaic)
+                polygons_by_region = _unstitch_detection_polygons(detections, mappings)
+                recognized_by_region.append(
+                    [
+                        _recognize_detected_frame(
+                            region,
+                            [{"dt_polys": polygons}],
+                            recognizer,
+                            True,
+                        )
+                        for region, polygons in zip(
+                            regions,
+                            polygons_by_region,
+                            strict=True,
+                        )
+                    ]
+                )
+
+            for timestamp, region_indices in pending_events:
+                if region_indices is None:
+                    text = last_ocr_text
+                else:
+                    region_texts = [
+                        recognized_by_region[region_index][batch_index]
+                        for region_index, batch_index in enumerate(region_indices)
+                    ]
+                    text = "\n".join(text for text in region_texts if text)
+                    last_ocr_text = text
+                collector.add(timestamp, text)
+
+            for regions in pending_regions:
+                regions.clear()
+            pending_events.clear()
+            pending_frame_count = 0
+            pending_frame_limit = None
 
         while True:
             success, frame = capture.read()
@@ -401,23 +539,40 @@ def extract_subtitles(
                     previous_ssim_regions = current_ssim_regions
 
                 if is_similar:
-                    text = last_ocr_text
+                    if pending_frame_count:
+                        if pending_events[-1][1] is None:
+                            pending_events[-1] = (timestamp, None)
+                        else:
+                            pending_events.append((timestamp, None))
+                    else:
+                        collector.add(timestamp, last_ocr_text)
                 else:
-                    recognition_regions = [
-                        _recognize_frame(
-                            region,
-                            detector,
-                            recognizer,
-                            True,
+                    if pending_frame_count and any(
+                        pending_regions[index]
+                        and pending_regions[index][0].shape != region.shape
+                        for index, region in enumerate(processing_regions)
+                    ):
+                        flush_detection_batch()
+                    if not pending_frame_count:
+                        pending_frame_limit = min(
+                            _detection_batch_limit(region.shape[1], region.shape[0])
+                            for region in processing_regions
                         )
-                        for region in processing_regions
-                    ]
-                    text = "\n".join(text for text in recognition_regions if text)
-                    last_ocr_text = text
-                collector.add(timestamp, text)
+                    region_indices = []
+                    for region_index, region in enumerate(processing_regions):
+                        region_indices.append(len(pending_regions[region_index]))
+                        pending_regions[region_index].append(region)
+                    pending_events.append((timestamp, region_indices))
+                    pending_frame_count += 1
+                    if pending_frame_limit is None:
+                        raise RuntimeError("Detection batch limit was not initialized")
+                    if pending_frame_count >= pending_frame_limit:
+                        flush_detection_batch()
+
                 if progress_callback:
                     progress_callback(timestamp, duration)
             frame_index += 1
+        flush_detection_batch()
     finally:
         capture.release()
 
