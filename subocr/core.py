@@ -636,8 +636,8 @@ def extract_subtitles(
     crop_zones: list[dict[str, int]] | None = None,
     progress_callback: Callable[[float, float], None] | None = None,
     save_detection_frames_dir: str | Path | None = None,
-    brightness_threshold: int | None = None,
-    confidence_threshold: int | None = None,
+    brightness_threshold: int | None = 100,
+    confidence_threshold: int | None = 75,
     text_similarity_threshold: int = 80,
     max_merge_gap_sec: float = 0.1,
 ) -> int:

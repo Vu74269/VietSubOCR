@@ -58,12 +58,12 @@ detected bounding boxes drawn in green. The images go beside the SRT in a
 `<srt-stem>_detections` folder as JPEGs; frames without detections are not
 saved. Enabling this option limits the detection batch to four frames to bound
 memory use.
-The optional **Brightness threshold (0-255)** masks darker pixels before
-detection and OCR; leave it blank to disable the filter.
-The optional **Confidence threshold (%)** discards text-box results whose
-VietOCR average token probability is below the selected percentage. Leave it
-blank to keep all non-empty recognitions. This score is per text box and is not
-directly comparable to VideOCR's PaddleOCR word confidence.
+The **Brightness threshold (0-255)** defaults to `100` and masks darker pixels
+before detection and OCR; leave it blank to disable the filter.
+The **Confidence threshold (%)** defaults to `75` and discards text-box results
+whose VietOCR average token probability is below the selected percentage.
+Leave it blank to keep all non-empty recognitions. This score is per text box
+and is not directly comparable to VideOCR's PaddleOCR word confidence.
 The text similarity threshold and maximum merge gap control how nearby,
 similar frame results are combined. Their defaults, 80% and 0.1 seconds,
 match VideOCR. The most frequent text in a merged segment is kept; ties are
@@ -83,12 +83,13 @@ Useful options:
   `0` processes every frame.
 - `--ssim-threshold 94`: skip OCR when SSIM for consecutive sampled subtitle
   regions exceeds this percentage. `100` disables SSIM filtering.
-- `--brightness-threshold 150`: black out pixels whose grayscale brightness is
+- `--brightness-threshold 100`: black out pixels whose grayscale brightness is
   at or below the selected threshold before detection and OCR. Omit the option
-  to disable the filter. It is most useful for bright subtitles on dark scenes.
+  to use the default; set it to `0` to disable the filter. It is most useful
+  for bright subtitles on dark scenes.
 - `--confidence-threshold 75`: discard VietOCR text-box results below the
-  selected confidence percentage. Omit the option to disable confidence
-  filtering.
+  selected confidence percentage. Omit the option to use the default; set it
+  to `0` to disable confidence filtering.
 - `--text-similarity-threshold 80`: minimum text similarity percentage for
   merging OCR results across frames.
 - `--max-merge-gap 0.1`: maximum gap in seconds for merging similar results.

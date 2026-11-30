@@ -322,8 +322,8 @@ class SubOCRApp:
         self.output_path = tk.StringVar()
         self.frames_to_skip = tk.StringVar(value="1")
         self.ssim_threshold = tk.StringVar(value="94")
-        self.brightness_threshold = tk.StringVar(value="")
-        self.confidence_threshold = tk.StringVar(value="")
+        self.brightness_threshold = tk.StringVar(value="100")
+        self.confidence_threshold = tk.StringVar(value="75")
         self.text_similarity_threshold = tk.StringVar(value="80")
         self.max_merge_gap = tk.StringVar(value="0.1")
         self.device = tk.StringVar(value="cpu")
@@ -380,7 +380,7 @@ class SubOCRApp:
         )
         self.save_detection_checkbox.grid(row=6, column=2, sticky="w", pady=4)
 
-        ttk.Label(frame, text="Brightness threshold (0-255)").grid(
+        ttk.Label(frame, text="Brightness threshold (0-255, default 100)").grid(
             row=7,
             column=0,
             sticky="w",
@@ -398,7 +398,7 @@ class SubOCRApp:
             sticky="w",
         )
 
-        ttk.Label(frame, text="Confidence threshold (%)").grid(
+        ttk.Label(frame, text="Confidence threshold (default 75%)").grid(
             row=8,
             column=0,
             sticky="w",

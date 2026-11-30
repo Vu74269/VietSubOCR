@@ -86,14 +86,14 @@ def main() -> None:
     parser.add_argument(
         "--brightness-threshold",
         type=_brightness_threshold,
-        default=None,
-        help="Mask pixels with grayscale brightness at or below this value before OCR (default: disabled)",
+        default=100,
+        help="Mask pixels with grayscale brightness at or below this value before OCR (default: 100; use 0 to disable)",
     )
     parser.add_argument(
         "--confidence-threshold",
         type=_percentage,
-        default=None,
-        help="Discard VietOCR text-box results with confidence below this percentage (default: disabled)",
+        default=75,
+        help="Discard VietOCR text-box results with confidence below this percentage (default: 75; use 0 to disable)",
     )
     parser.add_argument(
         "--text-similarity-threshold",
