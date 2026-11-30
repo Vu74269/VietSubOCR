@@ -2,9 +2,11 @@
 
 VietSubOCR extracts hardcoded Vietnamese subtitles from video files. It uses
 PaddleOCR's text-detection model to locate text boxes and the anime-subtitle
-VietOCR checkpoint from Hugging Face to recognize each box. By default, VietSubOCR
-crops the bottom third of each frame before text detection. Each crop is scaled
-to a maximum width of 720 pixels and a minimum short side of 64 pixels.
+VietOCR checkpoint from Hugging Face to recognize each box. 
+
+By default, VietSubOCR crops the bottom third of each frame before text detection. 
+Each crop is scaled to a maximum width of 720 pixels and a minimum short side of 
+64 pixels.
 
 ## Requirements
 
@@ -49,28 +51,34 @@ python -m subocr.app
 Choose a video and an output folder, then click **Extract subtitles**. The SRT
 file is named after the video and saved in the selected folder. By default,
 the output folder is the video's folder.
+
 The GUI shows elapsed processing time next to the status and keeps the final
 time visible when extraction finishes or fails.
+
 Use **Select on frame...** to draw one or two crop regions; only those regions
 are sent to OCR. Use the frame slider or **Previous frame** / **Next frame** to
 preview other points in the video; selected regions stay in the same position
 while previewing. Selected regions override the default bottom-third crop and
 the full-frame option. Without crop regions, enable full-frame detection if
 subtitles may appear outside the bottom third of the picture.
+
 Enable **Save frames with boxes** to export full-size video frames with
 detected bounding boxes drawn in green. The images go beside the SRT in a
 `<srt-stem>_detections` folder as JPEGs; frames without detections are not
 saved. Enabling this option limits the detection batch to four frames to bound
 memory use.
+
 The **Brightness threshold (0-255)** defaults to `100` and masks darker pixels
 before detection and OCR; leave it blank to disable the filter.
+
 The **Confidence threshold (%)** defaults to `75` and discards text-box results
 whose VietOCR average token probability is below the selected percentage.
-Leave it blank to keep all non-empty recognitions. This score is per text box
-and is not directly comparable to VideOCR's PaddleOCR word confidence.
+
+Leave it blank to keep all non-empty recognitions.
+
 The text similarity threshold and maximum merge gap control how nearby,
-similar frame results are combined. Their defaults, 80% and 0.1 seconds,
-match VideOCR. The most frequent text in a merged segment is kept; ties are
+similar frame results are combined. Their default values are 80% and 0.1 seconds. 
+The most frequent text in a merged segment is kept; ties are
 resolved by average VietOCR confidence.
 
 ## Run the command line
@@ -104,10 +112,11 @@ Useful options:
 - `--save-detections`: save full-size frames with detected boxes to a
   `<srt-stem>_detections` folder beside the SRT output.
 
-The default settings match VideOCR's `frames_to_skip=1` and
-`ssim_threshold=94`. When consecutive sampled frames are visually similar,
-VietSubOCR reuses the last recognized text to preserve subtitle timing and keeps
-the current caption continuous across that visually confirmed interval.
+The default settings are `frames_to_skip=1` and`ssim_threshold=94`. 
+When consecutive sampled frames are visually similar, VietSubOCR reuses the 
+last recognized text to preserve subtitle timing and keeps the current caption 
+continuous across that visually confirmed interval.
+
 Non-similar detection inputs are stitched into a grid per crop zone, up to
 three columns and ten rows on a 1500x1500 canvas, then detected in one
 PaddleOCR call. Results are mapped back to their original crop regions before
