@@ -46,7 +46,9 @@ Or, from this directory:
 python -m subocr.app
 ```
 
-Choose a video and output `.srt` file, then click **Extract subtitles**.
+Choose a video and an output folder, then click **Extract subtitles**. The SRT
+file is named after the video and saved in the selected folder. By default,
+the output folder is the video's folder.
 The GUI shows elapsed processing time next to the status and keeps the final
 time visible when extraction finishes or fails.
 Use **Select on frame...** to draw one or two crop regions; only those regions

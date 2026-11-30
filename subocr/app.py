@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import ntpath
 import queue
 import threading
 import time
@@ -34,6 +35,20 @@ class _Failed:
 
 
 _AppMessage = _Progress | _Finished | _Failed
+
+
+def _match_path_separators(path: str, reference_path: str) -> str:
+    if "\\" in reference_path and "/" not in reference_path:
+        return path.replace("/", "\\")
+    if "/" in reference_path and "\\" not in reference_path:
+        return path.replace("\\", "/")
+    return path
+
+
+def _srt_output_path(video_path: str, output_directory: str) -> Path:
+    video = Path(video_path)
+    directory = Path(output_directory) if output_directory else video.parent
+    return directory / video.with_suffix(".srt").name
 
 
 class CropRegionSelector:
@@ -319,7 +334,7 @@ class SubOCRApp:
         self.root.geometry("700x590")
         self.messages: queue.Queue[_AppMessage] = queue.Queue()
         self.video_path = tk.StringVar()
-        self.output_path = tk.StringVar()
+        self.output_directory = tk.StringVar()
         self.frames_to_skip = tk.StringVar(value="1")
         self.ssim_threshold = tk.StringVar(value="94")
         self.brightness_threshold = tk.StringVar(value="100")
@@ -345,8 +360,8 @@ class SubOCRApp:
         ttk.Entry(frame, textvariable=self.video_path).grid(row=0, column=1, sticky="ew", padx=8)
         ttk.Button(frame, text="Browse...", command=self._browse_video).grid(row=0, column=2)
 
-        ttk.Label(frame, text="SRT output").grid(row=1, column=0, sticky="w", pady=6)
-        ttk.Entry(frame, textvariable=self.output_path).grid(row=1, column=1, sticky="ew", padx=8)
+        ttk.Label(frame, text="SRT output folder").grid(row=1, column=0, sticky="w", pady=6)
+        ttk.Entry(frame, textvariable=self.output_directory).grid(row=1, column=1, sticky="ew", padx=8)
         ttk.Button(frame, text="Browse...", command=self._browse_output).grid(row=1, column=2)
 
         ttk.Label(frame, text="Crop regions").grid(row=2, column=0, sticky="w", pady=6)
@@ -464,8 +479,15 @@ class SubOCRApp:
                 self.crop_zones = []
                 self._update_crop_status()
             self.video_path.set(selected)
-            if not self.output_path.get():
-                self.output_path.set(str(Path(selected).with_suffix(".srt")))
+            if not self.output_directory.get():
+                self.output_directory.set(ntpath.dirname(selected))
+            else:
+                self.output_directory.set(
+                    _match_path_separators(
+                        self.output_directory.get(),
+                        selected,
+                    )
+                )
 
     def _choose_crop_zones(self) -> None:
         video = Path(self.video_path.get())
@@ -496,16 +518,23 @@ class SubOCRApp:
         self.crop_status.set(f"{count} selected" if count else "Default: bottom third")
 
     def _browse_output(self) -> None:
-        selected = filedialog.asksaveasfilename(
-            defaultextension=".srt",
-            filetypes=[("SubRip subtitles", "*.srt")],
+        initial_directory = (
+            self.output_directory.get()
+            or ntpath.dirname(self.video_path.get())
         )
+        options = {"initialdir": initial_directory} if initial_directory else {}
+        selected = filedialog.askdirectory(**options)
         if selected:
-            self.output_path.set(selected)
+            self.output_directory.set(
+                _match_path_separators(selected, self.video_path.get())
+            )
 
     def _start(self) -> None:
         video = Path(self.video_path.get())
-        output = Path(self.output_path.get()) if self.output_path.get() else video.with_suffix(".srt")
+        output = _srt_output_path(
+            self.video_path.get(),
+            self.output_directory.get(),
+        )
         try:
             frames_to_skip = int(self.frames_to_skip.get())
             ssim_threshold = int(self.ssim_threshold.get())
