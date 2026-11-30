@@ -52,7 +52,9 @@ the output folder is the video's folder.
 The GUI shows elapsed processing time next to the status and keeps the final
 time visible when extraction finishes or fails.
 Use **Select on frame...** to draw one or two crop regions; only those regions
-are sent to OCR. Selected regions override the default bottom-third crop and
+are sent to OCR. Use the frame slider or **Previous frame** / **Next frame** to
+preview other points in the video; selected regions stay in the same position
+while previewing. Selected regions override the default bottom-third crop and
 the full-frame option. Without crop regions, enable full-frame detection if
 subtitles may appear outside the bottom third of the picture.
 Enable **Save frames with boxes** to export full-size video frames with

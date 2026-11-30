@@ -56,11 +56,18 @@ class CropRegionSelector:
         self,
         root: tk.Tk,
         rgb_image: Any,
+        capture: Any,
+        frame_count: int,
+        fps: float,
         crop_zones: list[dict[str, int]],
         on_save: Callable[[list[dict[str, int]]], None],
     ) -> None:
         self.rgb_image = rgb_image
         self.image_height, self.image_width = rgb_image.shape[:2]
+        self.capture = capture
+        self.frame_count = max(1, frame_count)
+        self.fps = fps if math.isfinite(fps) and fps > 0 else None
+        self.current_frame_index = 0
         self.zones = [zone.copy() for zone in crop_zones]
         self.on_save = on_save
         scale = min(960 / self.image_width, 540 / self.image_height, 1.0)
@@ -83,6 +90,7 @@ class CropRegionSelector:
         self.window = tk.Toplevel(root)
         self.window.title("Select crop regions")
         self.window.transient(root)
+        self.window.protocol("WM_DELETE_WINDOW", self._close)
         ttk.Label(
             self.window,
             text=(
@@ -105,6 +113,34 @@ class CropRegionSelector:
         self.canvas.bind("<Delete>", self._remove_selected_event)
         self.canvas.bind("<BackSpace>", self._remove_selected_event)
 
+        navigation = ttk.Frame(self.window, padding=(10, 4))
+        navigation.pack(fill=tk.X)
+        self.previous_frame_button = ttk.Button(
+            navigation,
+            text="Previous frame",
+            command=self._previous_frame,
+        )
+        self.previous_frame_button.pack(side=tk.LEFT, padx=(0, 6))
+        self.frame_scale = ttk.Scale(
+            navigation,
+            from_=0,
+            to=self.frame_count - 1,
+            command=self._on_frame_scale,
+            state=tk.NORMAL if self.frame_count > 1 else tk.DISABLED,
+        )
+        self.frame_scale.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.next_frame_button = ttk.Button(
+            navigation,
+            text="Next frame",
+            command=self._next_frame,
+        )
+        self.next_frame_button.pack(side=tk.LEFT, padx=(6, 0))
+        self.frame_status = tk.StringVar()
+        ttk.Label(navigation, textvariable=self.frame_status, width=28).pack(
+            side=tk.LEFT,
+            padx=(8, 0),
+        )
+
         controls = ttk.Frame(self.window, padding=10)
         controls.pack(fill=tk.X)
         self.status = tk.StringVar()
@@ -117,15 +153,86 @@ class CropRegionSelector:
         )
         self.remove_button.pack(side=tk.LEFT, padx=4)
         ttk.Button(controls, text="Clear all", command=self._clear).pack(side=tk.LEFT, padx=4)
-        ttk.Button(controls, text="Cancel", command=self.window.destroy).pack(side=tk.LEFT, padx=4)
+        ttk.Button(controls, text="Cancel", command=self._close).pack(side=tk.LEFT, padx=4)
         ttk.Button(controls, text="Use zones", command=self._save).pack(side=tk.LEFT, padx=4)
         ttk.Label(
             self.window,
             text="No regions selected uses the default bottom-third crop.",
             padding=(10, 0, 10, 8),
         ).pack(anchor="w")
+        self._update_frame_controls()
         self._redraw()
         self.window.grab_set()
+
+    def _frame_description(self) -> str:
+        description = f"Frame {self.current_frame_index + 1} / {self.frame_count}"
+        if self.fps is not None:
+            description += f" ({self.current_frame_index / self.fps:.2f}s)"
+        return description
+
+    def _update_frame_controls(self) -> None:
+        self.frame_status.set(self._frame_description())
+        self.previous_frame_button.configure(
+            state=(
+                tk.NORMAL
+                if self.frame_count > 1 and self.current_frame_index > 0
+                else tk.DISABLED
+            )
+        )
+        self.next_frame_button.configure(
+            state=(
+                tk.NORMAL
+                if self.frame_count > 1
+                and self.current_frame_index < self.frame_count - 1
+                else tk.DISABLED
+            )
+        )
+        self.frame_scale.set(self.current_frame_index)
+
+    def _on_frame_scale(self, value: str) -> None:
+        self._show_frame(round(float(value)))
+
+    def _previous_frame(self) -> None:
+        self._show_frame(self.current_frame_index - 1)
+
+    def _next_frame(self) -> None:
+        self._show_frame(self.current_frame_index + 1)
+
+    def _show_frame(self, frame_index: int) -> None:
+        import cv2
+
+        frame_index = min(max(frame_index, 0), self.frame_count - 1)
+        if frame_index == self.current_frame_index:
+            return
+
+        self.capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+        success, frame = self.capture.read()
+        if not success:
+            self.frame_status.set(f"Could not load frame {frame_index + 1}.")
+            self.frame_scale.set(self.current_frame_index)
+            return
+
+        if frame.shape[:2] != (self.image_height, self.image_width):
+            self.frame_status.set(
+                f"Frame {frame_index + 1} has different dimensions."
+            )
+            self.frame_scale.set(self.current_frame_index)
+            return
+
+        self.rgb_image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        self.current_frame_index = frame_index
+        self.preview = Image.fromarray(self.rgb_image).resize(
+            (self.display_width, self.display_height),
+            Image.Resampling.LANCZOS,
+        )
+        self.photo = ImageTk.PhotoImage(self.preview)
+        self._reset_drag()
+        self._redraw()
+        self._update_frame_controls()
+
+    def _close(self) -> None:
+        self.capture.release()
+        self.window.destroy()
 
     def _clamped_point(self, event: tk.Event) -> tuple[int, int]:
         x = min(max(event.x, 0), self.display_width - 1)
@@ -324,7 +431,7 @@ class CropRegionSelector:
 
     def _save(self) -> None:
         self.on_save([zone.copy() for zone in self.zones])
-        self.window.destroy()
+        self._close()
 
 
 class SubOCRApp:
@@ -498,16 +605,29 @@ class SubOCRApp:
         import cv2
 
         capture = cv2.VideoCapture(str(video))
-        try:
-            success, frame = capture.read()
-        finally:
+        if not capture.isOpened():
             capture.release()
+            messagebox.showerror("Crop regions", "Could not open the video preview.")
+            return
+
+        frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = float(capture.get(cv2.CAP_PROP_FPS))
+        success, frame = capture.read()
         if not success:
+            capture.release()
             messagebox.showerror("Crop regions", "Could not read a preview frame from the video.")
             return
 
         rgb_image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        CropRegionSelector(self.root, rgb_image, self.crop_zones, self._set_crop_zones)
+        CropRegionSelector(
+            self.root,
+            rgb_image,
+            capture,
+            frame_count,
+            fps,
+            self.crop_zones,
+            self._set_crop_zones,
+        )
 
     def _set_crop_zones(self, crop_zones: list[dict[str, int]]) -> None:
         self.crop_zones = crop_zones
