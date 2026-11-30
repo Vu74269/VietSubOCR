@@ -437,7 +437,7 @@ class CropRegionSelector:
 class SubOCRApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("SubOCR - Vietnamese subtitle extractor")
+        self.root.title("VietSubOCR - Vietnamese subtitle extractor")
         self.root.geometry("700x590")
         self.messages: queue.Queue[_AppMessage] = queue.Queue()
         self.video_path = tk.StringVar()
@@ -455,127 +455,296 @@ class SubOCRApp:
         self.crop_status = tk.StringVar(value="Default: bottom third")
         self.elapsed_status = tk.StringVar(value="Elapsed: 00:00:00")
         self._started_at: float | None = None
+        self._configure_styles()
         self._build_ui()
         self.root.after(100, self._poll_messages)
 
+    def _configure_styles(self) -> None:
+        style = ttk.Style(self.root)
+        if "clam" in style.theme_names():
+            style.theme_use("clam")
+
+        background = "#F3F6FB"
+        foreground = "#172033"
+        muted = "#64748B"
+        accent = "#2563EB"
+        self.root.configure(background=background)
+
+        style.configure(".", font=("Segoe UI", 10), foreground=foreground)
+        style.configure("App.TFrame", background=background)
+        style.configure(
+            "Card.TLabelframe",
+            background="#FFFFFF",
+            bordercolor="#E2E8F0",
+            borderwidth=1,
+            relief="solid",
+        )
+        style.configure(
+            "Card.TLabelframe.Label",
+            background="#FFFFFF",
+            foreground=foreground,
+            font=("Segoe UI", 10, "bold"),
+        )
+        style.configure("TLabel", background="#FFFFFF", foreground="#334155")
+        style.configure(
+            "Muted.TLabel",
+            background=background,
+            foreground=muted,
+        )
+        style.configure(
+            "CardMuted.TLabel",
+            background="#FFFFFF",
+            foreground=muted,
+        )
+        style.configure(
+            "Title.TLabel",
+            background=background,
+            foreground=foreground,
+            font=("Segoe UI", 20, "bold"),
+        )
+        style.configure(
+            "Subtitle.TLabel",
+            background=background,
+            foreground=muted,
+            font=("Segoe UI", 10),
+        )
+        style.configure(
+            "TEntry",
+            padding=(9, 5),
+            fieldbackground="#FFFFFF",
+            foreground=foreground,
+            bordercolor="#CBD5E1",
+            lightcolor="#CBD5E1",
+            darkcolor="#CBD5E1",
+        )
+        style.configure(
+            "TCombobox",
+            padding=(9, 5),
+            fieldbackground="#FFFFFF",
+            foreground=foreground,
+            bordercolor="#CBD5E1",
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", "#FFFFFF")],
+            foreground=[("readonly", foreground)],
+        )
+        style.configure(
+            "TButton",
+            padding=(12, 6),
+            background="#E2E8F0",
+            foreground="#1E293B",
+            borderwidth=0,
+        )
+        style.map("TButton", background=[("active", "#CBD5E1")])
+        style.configure(
+            "Primary.TButton",
+            padding=(18, 8),
+            background=accent,
+            foreground="#FFFFFF",
+            font=("Segoe UI", 10, "bold"),
+            borderwidth=0,
+        )
+        style.map(
+            "Primary.TButton",
+            background=[("active", "#1D4ED8"), ("disabled", "#94A3B8")],
+            foreground=[("disabled", "#F8FAFC")],
+        )
+        style.configure(
+            "TCheckbutton",
+            background="#FFFFFF",
+            foreground="#334155",
+        )
+        style.map("TCheckbutton", background=[("active", "#FFFFFF")])
+        style.configure(
+            "Horizontal.TProgressbar",
+            background=accent,
+            troughcolor="#DBEAFE",
+            bordercolor="#DBEAFE",
+            lightcolor=accent,
+            darkcolor=accent,
+            thickness=10,
+        )
+
     def _build_ui(self) -> None:
-        frame = ttk.Frame(self.root, padding=16)
+        self.root.geometry("820x740")
+        self.root.minsize(720, 680)
+        frame = ttk.Frame(self.root, padding=(24, 14), style="App.TFrame")
         frame.pack(fill=tk.BOTH, expand=True)
-        frame.columnconfigure(1, weight=1)
+        frame.columnconfigure(0, weight=1)
 
-        ttk.Label(frame, text="Video").grid(row=0, column=0, sticky="w", pady=6)
-        ttk.Entry(frame, textvariable=self.video_path).grid(row=0, column=1, sticky="ew", padx=8)
-        ttk.Button(frame, text="Browse...", command=self._browse_video).grid(row=0, column=2)
-
-        ttk.Label(frame, text="SRT output folder").grid(row=1, column=0, sticky="w", pady=6)
-        ttk.Entry(frame, textvariable=self.output_directory).grid(row=1, column=1, sticky="ew", padx=8)
-        ttk.Button(frame, text="Browse...", command=self._browse_output).grid(row=1, column=2)
-
-        ttk.Label(frame, text="Crop regions").grid(row=2, column=0, sticky="w", pady=6)
-        self.crop_button = ttk.Button(frame, text="Select on frame...", command=self._choose_crop_zones)
-        self.crop_button.grid(row=2, column=1, sticky="w", padx=8)
-        ttk.Label(frame, textvariable=self.crop_status).grid(row=2, column=2, sticky="w")
-
-        ttk.Label(frame, text="Frames to skip").grid(row=3, column=0, sticky="w", pady=6)
-        ttk.Entry(frame, textvariable=self.frames_to_skip, width=12).grid(row=3, column=1, sticky="w", padx=8)
-
-        ttk.Label(frame, text="SSIM threshold (%)").grid(row=4, column=0, sticky="w", pady=6)
-        ttk.Entry(frame, textvariable=self.ssim_threshold, width=12).grid(row=4, column=1, sticky="w", padx=8)
-
-        ttk.Label(frame, text="Device").grid(row=5, column=0, sticky="w", pady=6)
-        ttk.Combobox(
+        ttk.Label(frame, text="VietSubOCR", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(
             frame,
+            text="Extract Vietnamese subtitles from your videos",
+            style="Subtitle.TLabel",
+        ).pack(anchor="w", pady=(2, 10))
+
+        input_card = ttk.LabelFrame(
+            frame,
+            text="Video and output",
+            padding=(16, 6),
+            style="Card.TLabelframe",
+        )
+        input_card.pack(fill=tk.X, pady=(0, 8))
+        input_card.columnconfigure(1, weight=1)
+
+        ttk.Label(input_card, text="Video file").grid(
+            row=0, column=0, sticky="w", padx=(0, 10), pady=3
+        )
+        ttk.Entry(input_card, textvariable=self.video_path).grid(
+            row=0, column=1, sticky="ew", padx=(0, 8), pady=3
+        )
+        ttk.Button(input_card, text="Browse...", command=self._browse_video).grid(
+            row=0, column=2, pady=3
+        )
+
+        ttk.Label(input_card, text="SRT output folder").grid(
+            row=1, column=0, sticky="w", padx=(0, 10), pady=3
+        )
+        ttk.Entry(input_card, textvariable=self.output_directory).grid(
+            row=1, column=1, sticky="ew", padx=(0, 8), pady=3
+        )
+        ttk.Button(input_card, text="Browse...", command=self._browse_output).grid(
+            row=1, column=2, pady=3
+        )
+
+        ttk.Label(input_card, text="Crop regions").grid(
+            row=2, column=0, sticky="w", padx=(0, 10), pady=3
+        )
+        self.crop_button = ttk.Button(
+            input_card,
+            text="Select on frame...",
+            command=self._choose_crop_zones,
+        )
+        self.crop_button.grid(row=2, column=1, sticky="w", pady=3)
+        ttk.Label(
+            input_card,
+            textvariable=self.crop_status,
+            style="CardMuted.TLabel",
+        ).grid(row=2, column=2, sticky="e", padx=(10, 0), pady=3)
+        ttk.Label(
+            input_card,
+            text="Selected crop zones override the default bottom-third and full-frame settings.",
+            style="CardMuted.TLabel",
+            wraplength=700,
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(3, 1))
+
+        detection_card = ttk.LabelFrame(
+            frame,
+            text="Detection settings",
+            padding=(16, 6),
+            style="Card.TLabelframe",
+        )
+        detection_card.pack(fill=tk.X, pady=(0, 8))
+        detection_card.columnconfigure(1, weight=1)
+        detection_card.columnconfigure(3, weight=1)
+
+        ttk.Label(detection_card, text="Frames to skip").grid(
+            row=0, column=0, sticky="w", padx=(0, 10), pady=3
+        )
+        ttk.Entry(detection_card, textvariable=self.frames_to_skip, width=10).grid(
+            row=0, column=1, sticky="w", padx=(0, 18), pady=3
+        )
+        ttk.Label(detection_card, text="SSIM threshold (%)").grid(
+            row=0, column=2, sticky="w", padx=(0, 10), pady=3
+        )
+        ttk.Entry(detection_card, textvariable=self.ssim_threshold, width=10).grid(
+            row=0, column=3, sticky="w", pady=3
+        )
+
+        ttk.Label(detection_card, text="Brightness threshold").grid(
+            row=1, column=0, sticky="w", padx=(0, 10), pady=3
+        )
+        ttk.Entry(
+            detection_card,
+            textvariable=self.brightness_threshold,
+            width=10,
+        ).grid(row=1, column=1, sticky="w", padx=(0, 18), pady=3)
+        ttk.Label(detection_card, text="Confidence threshold (%)").grid(
+            row=1, column=2, sticky="w", padx=(0, 10), pady=3
+        )
+        ttk.Entry(
+            detection_card,
+            textvariable=self.confidence_threshold,
+            width=10,
+        ).grid(row=1, column=3, sticky="w", pady=3)
+
+        ttk.Label(detection_card, text="Device").grid(
+            row=2, column=0, sticky="w", padx=(0, 10), pady=3
+        )
+        ttk.Combobox(
+            detection_card,
             textvariable=self.device,
             values=("cpu", "cuda:0"),
             state="readonly",
             width=10,
-        ).grid(row=5, column=1, sticky="w", padx=8)
+        ).grid(row=2, column=1, sticky="w", padx=(0, 18), pady=3)
+        ttk.Label(
+            detection_card,
+            text="Leave a threshold blank to disable it",
+            style="Muted.TLabel",
+        ).grid(row=2, column=2, columnspan=2, sticky="w", pady=3)
+
         ttk.Checkbutton(
-            frame,
+            detection_card,
             text="Detect text in the full frame",
             variable=self.all_regions,
-        ).grid(row=6, column=1, sticky="w", padx=8, pady=4)
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 2))
         self.save_detection_checkbox = ttk.Checkbutton(
-            frame,
+            detection_card,
             text="Save frames with boxes",
             variable=self.save_detection_frames,
         )
-        self.save_detection_checkbox.grid(row=6, column=2, sticky="w", pady=4)
-
-        ttk.Label(frame, text="Brightness threshold (0-255, default 100)").grid(
-            row=7,
-            column=0,
-            sticky="w",
-            pady=6,
-        )
-        ttk.Entry(frame, textvariable=self.brightness_threshold, width=12).grid(
-            row=7,
-            column=1,
-            sticky="w",
-            padx=8,
-        )
-        ttk.Label(frame, text="Blank to disable").grid(
-            row=7,
-            column=2,
-            sticky="w",
+        self.save_detection_checkbox.grid(
+            row=3, column=2, columnspan=2, sticky="w", pady=(4, 2)
         )
 
-        ttk.Label(frame, text="Confidence threshold (default 75%)").grid(
-            row=8,
-            column=0,
-            sticky="w",
-            pady=6,
-        )
-        ttk.Entry(frame, textvariable=self.confidence_threshold, width=12).grid(
-            row=8,
-            column=1,
-            sticky="w",
-            padx=8,
-        )
-        ttk.Label(frame, text="Blank to disable").grid(
-            row=8,
-            column=2,
-            sticky="w",
-        )
-
-        ttk.Label(frame, text="Text similarity threshold (%)").grid(
-            row=9,
-            column=0,
-            sticky="w",
-            pady=6,
-        )
-        ttk.Entry(frame, textvariable=self.text_similarity_threshold, width=12).grid(
-            row=9,
-            column=1,
-            sticky="w",
-            padx=8,
-        )
-
-        ttk.Label(frame, text="Maximum merge gap (seconds)").grid(
-            row=10,
-            column=0,
-            sticky="w",
-            pady=6,
-        )
-        ttk.Entry(frame, textvariable=self.max_merge_gap, width=12).grid(
-            row=10,
-            column=1,
-            sticky="w",
-            padx=8,
-        )
-
-        self.progress = ttk.Progressbar(frame, mode="determinate", maximum=100)
-        self.progress.grid(row=11, column=0, columnspan=3, sticky="ew", pady=(14, 8))
-        self.status = tk.StringVar(value="Ready")
-        ttk.Label(frame, textvariable=self.status).grid(row=12, column=0, columnspan=2, sticky="w")
-        ttk.Label(frame, textvariable=self.elapsed_status).grid(row=12, column=2, sticky="e")
-        self.start_button = ttk.Button(frame, text="Extract subtitles", command=self._start)
-        self.start_button.grid(row=13, column=0, columnspan=3, pady=16)
-        ttk.Label(
+        timing_card = ttk.LabelFrame(
             frame,
-            text="Selected crop zones override the bottom-third default and full-frame option.",
-            wraplength=620,
-        ).grid(row=14, column=0, columnspan=3, sticky="w")
+            text="Subtitle timing",
+            padding=(16, 6),
+            style="Card.TLabelframe",
+        )
+        timing_card.pack(fill=tk.X, pady=(0, 8))
+        timing_card.columnconfigure(1, weight=1)
+
+        ttk.Label(timing_card, text="Text similarity threshold (%)").grid(
+            row=0, column=0, sticky="w", padx=(0, 12), pady=3
+        )
+        ttk.Entry(
+            timing_card,
+            textvariable=self.text_similarity_threshold,
+            width=10,
+        ).grid(row=0, column=1, sticky="w", pady=3)
+        ttk.Label(timing_card, text="Maximum merge gap (seconds)").grid(
+            row=1, column=0, sticky="w", padx=(0, 12), pady=3
+        )
+        ttk.Entry(timing_card, textvariable=self.max_merge_gap, width=10).grid(
+            row=1, column=1, sticky="w", pady=3
+        )
+
+        self.status = tk.StringVar(value="Ready")
+        self.progress = ttk.Progressbar(frame, mode="determinate", maximum=100)
+        self.progress.pack(fill=tk.X, pady=(2, 10))
+        status_row = ttk.Frame(frame, style="App.TFrame")
+        status_row.pack(fill=tk.X)
+        ttk.Label(status_row, textvariable=self.status, style="Muted.TLabel").pack(
+            side=tk.LEFT
+        )
+        ttk.Label(
+            status_row,
+            textvariable=self.elapsed_status,
+            style="Muted.TLabel",
+        ).pack(side=tk.RIGHT)
+
+        self.start_button = ttk.Button(
+            frame,
+            text="Extract subtitles",
+            command=self._start,
+            style="Primary.TButton",
+        )
+        self.start_button.pack(anchor="e", pady=(14, 0))
 
     def _browse_video(self) -> None:
         selected = filedialog.askopenfilename(
@@ -801,14 +970,14 @@ class SubOCRApp:
                         "\n\nFrames with detected boxes (if any) are saved to:\n"
                         f"{message.detection_frames_dir}"
                     )
-                messagebox.showinfo("SubOCR", details)
+                messagebox.showinfo("VietSubOCR", details)
             elif isinstance(message, _Failed):
                 self.start_button.configure(state=tk.NORMAL)
                 self.crop_button.configure(state=tk.NORMAL)
                 self.save_detection_checkbox.configure(state=tk.NORMAL)
                 self.status.set("Extraction failed")
                 self._started_at = None
-                messagebox.showerror("SubOCR error", str(message.error))
+                messagebox.showerror("VietSubOCR error", str(message.error))
 
         self.root.after(100, self._poll_messages)
 

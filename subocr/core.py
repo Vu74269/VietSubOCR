@@ -620,7 +620,7 @@ def _validate_cuda_backends(torch_module: Any, paddle_module: Any) -> None:
     if problems:
         details = "; ".join(problems)
         raise RuntimeError(
-            f"CUDA was requested, but {details}. Select 'cpu' in SubOCR, or "
+            f"CUDA was requested, but {details}. Select 'cpu' in VietSubOCR, or "
             "install CUDA-enabled PyTorch and PaddlePaddle builds compatible "
             "with your NVIDIA driver."
         )

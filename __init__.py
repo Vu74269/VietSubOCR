@@ -1,1 +1,1 @@
-"""SubOCR application package."""
+"""VietSubOCR application package."""
