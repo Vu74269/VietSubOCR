@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol, overload
@@ -34,6 +35,7 @@ class _Caption:
     start: float
     last_seen: float
     text: str
+    observations: list[tuple[str, float]]
 
 
 @dataclass
@@ -46,26 +48,65 @@ class _PendingFrameEvent:
 
 
 class _SubtitleCollector:
-    def __init__(self, sample_interval: float, max_gap: float) -> None:
+    def __init__(
+        self,
+        sample_interval: float,
+        max_gap: float,
+        similarity_threshold: int = 80,
+    ) -> None:
         self.sample_interval = sample_interval
         self.max_gap = max_gap
+        self.similarity_threshold = similarity_threshold
         self.current: _Caption | None = None
         self.captions: list[tuple[float, float, str]] = []
 
-    def add(self, timestamp: float, text: str) -> None:
+    def add(
+        self,
+        timestamp: float,
+        text: str,
+        confidence: float = 0.0,
+        visually_continuous: bool = False,
+    ) -> None:
         text = text.strip()
         if not text:
-            if self.current and timestamp - self.current.last_seen > self.max_gap:
+            gap = (
+                timestamp
+                - self.current.last_seen
+                - self.sample_interval
+                if self.current
+                else 0.0
+            )
+            if self.current and gap > self.max_gap:
                 self._finish(self.current.last_seen + self.sample_interval)
             return
 
-        if self.current and text == self.current.text and timestamp - self.current.last_seen <= self.max_gap:
+        gap = (
+            timestamp - self.current.last_seen - self.sample_interval
+            if self.current
+            else 0.0
+        )
+        if (
+            self.current
+            and (gap <= self.max_gap or visually_continuous)
+            and _levenshtein_similarity(
+                self.current.text,
+                text,
+                self.similarity_threshold,
+            )
+            >= self.similarity_threshold
+        ):
             self.current.last_seen = timestamp
+            self.current.observations.append((text, confidence))
             return
 
         if self.current:
             self._finish(self.current.last_seen + self.sample_interval)
-        self.current = _Caption(timestamp, timestamp, text)
+        self.current = _Caption(
+            timestamp,
+            timestamp,
+            text,
+            [(text, confidence)],
+        )
 
     def finish(self, duration: float) -> list[tuple[float, float, str]]:
         if self.current:
@@ -75,8 +116,64 @@ class _SubtitleCollector:
     def _finish(self, end: float) -> None:
         if self.current:
             end = max(self.current.start + 0.01, end)
-            self.captions.append((self.current.start, end, self.current.text))
+            counts = Counter(text for text, _ in self.current.observations)
+            most_common_count = max(counts.values())
+            candidates = [
+                text for text, count in counts.items() if count == most_common_count
+            ]
+            if len(candidates) == 1:
+                text = candidates[0]
+            else:
+                confidence_by_text: dict[str, list[float]] = {}
+                for observed_text, confidence in self.current.observations:
+                    confidence_by_text.setdefault(observed_text, []).append(confidence)
+                text = max(
+                    candidates,
+                    key=lambda candidate: sum(confidence_by_text[candidate])
+                    / len(confidence_by_text[candidate]),
+                )
+            self.captions.append((self.current.start, end, text))
             self.current = None
+
+
+def _levenshtein_similarity(first: str, second: str, threshold: int = 0) -> int:
+    first = first.replace(" ", "")
+    second = second.replace(" ", "")
+    if first == second:
+        return 100
+
+    first_length = len(first)
+    second_length = len(second)
+    if first_length == 0 or second_length == 0:
+        return 0
+
+    total_length = first_length + second_length
+    best_possible_distance = abs(first_length - second_length)
+    best_possible_score = (
+        (total_length - best_possible_distance) / total_length
+    ) * 100
+    if threshold > 0 and best_possible_score < threshold:
+        return 0
+
+    if second_length > first_length:
+        first, second = second, first
+        first_length, second_length = second_length, first_length
+
+    previous_row = list(range(second_length + 1))
+    current_row = [0] * (second_length + 1)
+    for first_index in range(first_length):
+        current_row[0] = first_index + 1
+        for second_index in range(second_length):
+            substitution_cost = 0 if first[first_index] == second[second_index] else 2
+            current_row[second_index + 1] = min(
+                previous_row[second_index + 1] + 1,
+                current_row[second_index] + 1,
+                previous_row[second_index] + substitution_cost,
+            )
+        previous_row, current_row = current_row, previous_row
+
+    distance = previous_row[second_length]
+    return round(((total_length - distance) / total_length) * 100)
 
 
 def _format_timestamp(seconds: float) -> str:
@@ -382,7 +479,7 @@ def _recognize_detected_frame(
     recognizer: Recognizer,
     all_regions: bool,
     confidence_threshold: int | None = None,
-) -> str:
+) -> tuple[str, float]:
     import numpy as np
 
     polygons = []
@@ -422,39 +519,58 @@ def _recognize_detected_frame(
             row["boxes"].append((left, polygon))
 
     recognized_lines = []
+    box_confidences = []
     for row in sorted(rows, key=lambda item: item["top"]):
         recognized_boxes = []
         for _, polygon in sorted(row["boxes"], key=lambda item: item[0]):
             crop = _crop_text_region(rgb_image, polygon)
-            if confidence_threshold is None or confidence_threshold == 0:
-                text = recognizer.predict(crop).strip()
+            prediction = recognizer.predict(crop, return_prob=True)
+            if isinstance(prediction, tuple) and len(prediction) == 2:
+                text, confidence = prediction
+            elif isinstance(prediction, str) and (
+                confidence_threshold is None or confidence_threshold == 0
+            ):
+                text = prediction
+                confidence = None
             else:
-                prediction = recognizer.predict(crop, return_prob=True)
-                if not isinstance(prediction, tuple) or len(prediction) != 2:
+                if confidence_threshold not in (None, 0):
                     raise RuntimeError(
                         "VietOCR did not return a confidence score for this text box"
                     )
-                text, confidence = prediction
-                text = text.strip()
-                if not text:
-                    continue
-                if confidence is None:
+                raise RuntimeError("VietOCR returned an invalid recognition result")
+
+            text = text.strip()
+            if not text:
+                continue
+            if confidence is None:
+                if confidence_threshold not in (None, 0):
                     raise RuntimeError(
                         "VietOCR confidence filtering is unavailable with the "
                         "current decoder; disable the confidence threshold"
                     )
+                confidence_score = 0.0
+            else:
                 confidence_score = float(confidence)
                 if not math.isfinite(confidence_score) or not 0 <= confidence_score <= 1:
                     raise RuntimeError(
                         f"VietOCR returned an invalid confidence score: {confidence_score}"
                     )
-                if confidence_score * 100 < confidence_threshold:
-                    continue
+            if (
+                confidence_threshold not in (None, 0)
+                and confidence_score * 100 < confidence_threshold
+            ):
+                continue
             if text:
                 recognized_boxes.append(text)
+                box_confidences.append(confidence_score)
         if recognized_boxes:
             recognized_lines.append(" ".join(recognized_boxes))
-    return "\n".join(recognized_lines)
+    frame_confidence = (
+        sum(box_confidences) / len(box_confidences)
+        if box_confidences
+        else 0.0
+    )
+    return "\n".join(recognized_lines), frame_confidence
 
 
 def _load_ocr_models(device: str) -> tuple[Detector, Recognizer]:
@@ -522,6 +638,8 @@ def extract_subtitles(
     save_detection_frames_dir: str | Path | None = None,
     brightness_threshold: int | None = None,
     confidence_threshold: int | None = None,
+    text_similarity_threshold: int = 80,
+    max_merge_gap_sec: float = 0.1,
 ) -> int:
     """Extract Vietnamese hardcoded subtitles and save them in SRT format."""
     import cv2
@@ -546,6 +664,19 @@ def extract_subtitles(
         or not 0 <= confidence_threshold <= 100
     ):
         raise ValueError("confidence_threshold must be an integer between 0 and 100")
+    if (
+        isinstance(text_similarity_threshold, bool)
+        or not isinstance(text_similarity_threshold, int)
+        or not 0 <= text_similarity_threshold <= 100
+    ):
+        raise ValueError("text_similarity_threshold must be an integer between 0 and 100")
+    if (
+        isinstance(max_merge_gap_sec, bool)
+        or not isinstance(max_merge_gap_sec, (int, float))
+        or not math.isfinite(max_merge_gap_sec)
+        or max_merge_gap_sec < 0
+    ):
+        raise ValueError("max_merge_gap_sec must be a non-negative finite number")
     if device not in {"cpu", "cuda:0"}:
         raise ValueError("device must be 'cpu' or 'cuda:0'")
     if video_path.resolve() == output_path.resolve():
@@ -574,10 +705,15 @@ def extract_subtitles(
         duration = frame_count / fps if frame_count > 0 else 0.0
         frame_step = frames_to_skip + 1
         actual_interval = frame_step / fps
-        collector = _SubtitleCollector(actual_interval, max(0.75, actual_interval * 2.5))
+        collector = _SubtitleCollector(
+            actual_interval,
+            max_merge_gap_sec,
+            text_similarity_threshold,
+        )
         detector, recognizer = _load_ocr_models(device)
         previous_ssim_regions = None
         last_ocr_text = ""
+        last_ocr_confidence = 0.0
         region_count = len(crop_zones) or 1
         pending_regions = [[] for _ in range(region_count)]
         pending_events: list[_PendingFrameEvent] = []
@@ -585,7 +721,8 @@ def extract_subtitles(
         pending_frame_limit: int | None = None
 
         def flush_detection_batch() -> None:
-            nonlocal last_ocr_text, pending_frame_count, pending_frame_limit
+            nonlocal last_ocr_text, last_ocr_confidence
+            nonlocal pending_frame_count, pending_frame_limit
             if not pending_frame_count:
                 return
 
@@ -648,16 +785,38 @@ def extract_subtitles(
                 )
 
             for event in pending_events:
+                visually_continuous = event.region_indices is None
                 if event.region_indices is None:
                     text = last_ocr_text
+                    confidence = last_ocr_confidence
                 else:
-                    region_texts = [
+                    region_results = [
                         recognized_by_region[region_index][batch_index]
                         for region_index, batch_index in enumerate(event.region_indices)
                     ]
-                    text = "\n".join(text for text in region_texts if text)
+                    text = "\n".join(
+                        region_text
+                        for region_text, _ in region_results
+                        if region_text
+                    )
+                    confidences = [
+                        region_confidence
+                        for region_text, region_confidence in region_results
+                        if region_text
+                    ]
+                    confidence = (
+                        sum(confidences) / len(confidences)
+                        if confidences
+                        else 0.0
+                    )
                     last_ocr_text = text
-                collector.add(event.timestamp, text)
+                    last_ocr_confidence = confidence
+                collector.add(
+                    event.timestamp,
+                    text,
+                    confidence,
+                    visually_continuous=visually_continuous,
+                )
 
             for regions in pending_regions:
                 regions.clear()
@@ -724,7 +883,12 @@ def extract_subtitles(
                         else:
                             pending_events.append(_PendingFrameEvent(timestamp, None))
                     else:
-                        collector.add(timestamp, last_ocr_text)
+                        collector.add(
+                            timestamp,
+                            last_ocr_text,
+                            last_ocr_confidence,
+                            visually_continuous=True,
+                        )
                 else:
                     if pending_frame_count and any(
                         pending_regions[index]

@@ -64,6 +64,10 @@ The optional **Confidence threshold (%)** discards text-box results whose
 VietOCR average token probability is below the selected percentage. Leave it
 blank to keep all non-empty recognitions. This score is per text box and is not
 directly comparable to VideOCR's PaddleOCR word confidence.
+The text similarity threshold and maximum merge gap control how nearby,
+similar frame results are combined. Their defaults, 80% and 0.1 seconds,
+match VideOCR. The most frequent text in a merged segment is kept; ties are
+resolved by average VietOCR confidence.
 
 ## Run the command line
 
@@ -85,6 +89,9 @@ Useful options:
 - `--confidence-threshold 75`: discard VietOCR text-box results below the
   selected confidence percentage. Omit the option to disable confidence
   filtering.
+- `--text-similarity-threshold 80`: minimum text similarity percentage for
+  merging OCR results across frames.
+- `--max-merge-gap 0.1`: maximum gap in seconds for merging similar results.
 - `--crop-zone X,Y,WIDTH,HEIGHT`: limit OCR to a frame region in pixels; repeat
   the option for a second region. At most two zones are allowed.
 - `--device cpu` or `--device cuda:0`
@@ -93,8 +100,10 @@ Useful options:
   `<srt-stem>_detections` folder beside the SRT output.
 
 The default settings match VideOCR's `frames_to_skip=1` and
-`ssim_threshold=94`. When a similar frame is skipped, SubOCR reuses the last
-recognized text to preserve subtitle timing. Non-similar detection inputs are
-stitched into a grid per crop zone, up to three columns and ten rows on a
-1500x1500 canvas, then detected in one PaddleOCR call. Results are mapped back
-to their original crop regions before recognition.
+`ssim_threshold=94`. When consecutive sampled frames are visually similar,
+SubOCR reuses the last recognized text to preserve subtitle timing and keeps
+the current caption continuous across that visually confirmed interval.
+Non-similar detection inputs are stitched into a grid per crop zone, up to
+three columns and ten rows on a 1500x1500 canvas, then detected in one
+PaddleOCR call. Results are mapped back to their original crop regions before
+recognition.

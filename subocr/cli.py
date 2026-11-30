@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 
 from .core import extract_subtitles
@@ -33,6 +34,16 @@ def _brightness_threshold(value: str) -> int:
         raise argparse.ArgumentTypeError("must be an integer from 0 to 255") from error
     if not 0 <= parsed <= 255:
         raise argparse.ArgumentTypeError("must be between 0 and 255")
+    return parsed
+
+
+def _nonnegative_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be a number") from error
+    if not math.isfinite(parsed) or parsed < 0:
+        raise argparse.ArgumentTypeError("must be a finite number zero or greater")
     return parsed
 
 
@@ -85,6 +96,18 @@ def main() -> None:
         help="Discard VietOCR text-box results with confidence below this percentage (default: disabled)",
     )
     parser.add_argument(
+        "--text-similarity-threshold",
+        type=_percentage,
+        default=80,
+        help="Minimum text similarity percentage for merging frame results (default: 80)",
+    )
+    parser.add_argument(
+        "--max-merge-gap",
+        type=_nonnegative_float,
+        default=0.1,
+        help="Maximum gap in seconds for merging similar subtitle results (default: 0.1)",
+    )
+    parser.add_argument(
         "--crop-zone",
         action="append",
         type=_crop_zone,
@@ -131,6 +154,8 @@ def main() -> None:
         ssim_threshold=args.ssim_threshold,
         brightness_threshold=args.brightness_threshold,
         confidence_threshold=args.confidence_threshold,
+        text_similarity_threshold=args.text_similarity_threshold,
+        max_merge_gap_sec=args.max_merge_gap,
         crop_zones=args.crop_zone,
         device=args.device,
         all_regions=args.all_regions,
